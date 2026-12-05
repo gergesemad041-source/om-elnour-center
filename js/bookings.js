@@ -19,17 +19,21 @@ import {
 } from "./state.js";
 import {
   DEFAULT_BOOKING_RULES,
+  WEEKDAYS_ORDER,
   BOOKING_STATUS_META,
   ACTIVE_BOOKING_STATUSES,
+  mergeBookingRules,
   getTodayISO,
   addDaysISO,
   diffDaysInclusive,
   formatArabicDate,
+  formatArabicTime,
+  timeToMinutes,
+  formatScheduleSummary,
   datesOverlap,
   isOverdueBooking,
   calcAvailableQty,
   getUnitPrice,
-  calcCartTotal,
   generateBookingCode,
   buildWhatsAppUrl
 } from "./booking-utils.js";
@@ -41,7 +45,7 @@ let unsubRules = null;
 const BK_STATE = {
   bookings: [],
   items: [],
-  rules: { ...DEFAULT_BOOKING_RULES },
+  rules: mergeBookingRules(DEFAULT_BOOKING_RULES),
   activeTab: 'list', // list | weekly | reports
   statusFilter: 'all',
   typeFilter: 'all',
@@ -54,7 +58,7 @@ const BK_STATE = {
 function getWeekStartSaturday(isoDate) {
   const [y, m, d] = isoDate.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
-  const dayOfWeek = dt.getDay(); // 0 Sun .. 6 Sat
+  const dayOfWeek = dt.getDay();
   const diffToSat = (dayOfWeek + 1) % 7;
   dt.setDate(dt.getDate() - diffToSat);
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -87,7 +91,6 @@ export function renderBookingsView(container) {
 
   container.innerHTML = `
     <div class="space-y-5">
-      <!-- بطاقة اللينكات والأزرار الرئيسية -->
       <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-[#C5D7F5]/70 space-y-4">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
@@ -95,7 +98,7 @@ export function renderBookingsView(container) {
               <i data-lucide="calendar-check-2" class="w-6 h-6 text-teal-600"></i>
               إدارة الحجوزات والاستلام والتسليم
             </h2>
-            <p class="text-xs text-slate-500 mt-0.5">متابعة طلبات كنيستنا والكنائس الخارجية لحظياً ومنع تعارض المواعيد.</p>
+            <p class="text-xs text-slate-500 mt-0.5">متابعة طلبات كنيستنا والكنائس الخارجية لحظياً وضبط أيام وساعات عمل المركز.</p>
           </div>
           <div class="flex flex-wrap gap-2">
             ${canCreateManual ? `
@@ -117,7 +120,7 @@ export function renderBookingsView(container) {
           </div>
         </div>
 
-        <!-- لينكات الحجز السريعة للمشاركة -->
+        <!-- لينكات الحجز السريعة -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div class="bg-[#EBF3FF]/70 border border-[#C5D7F5] rounded-2xl p-3 flex items-center justify-between gap-2">
             <div class="min-w-0">
@@ -142,11 +145,9 @@ export function renderBookingsView(container) {
           </div>
         </div>
 
-        <!-- مؤشرات سريعة -->
         <div id="bk-kpis" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
       </div>
 
-      <!-- التبويبات الفرعية -->
       <div class="grid grid-cols-3 bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200">
         <button data-bk-tab="list" class="py-2.5 rounded-xl text-xs sm:text-sm font-black transition">الطلبات والحجوزات</button>
         <button data-bk-tab="weekly" class="py-2.5 rounded-xl text-xs sm:text-sm font-black transition">الجدول الأسبوعي</button>
@@ -178,7 +179,7 @@ export function renderBookingsView(container) {
   cleanupBookingsListeners();
 
   unsubRules = onSnapshot(doc(db, 'system', 'bookingRules'), (snap) => {
-    if (snap.exists()) BK_STATE.rules = { ...DEFAULT_BOOKING_RULES, ...snap.data() };
+    BK_STATE.rules = mergeBookingRules(snap.exists() ? snap.data() : {});
   }, () => {});
 
   unsubItems = onSnapshot(collection(db, 'inventory'), (snap) => {
@@ -190,11 +191,7 @@ export function renderBookingsView(container) {
   unsubBookings = onSnapshot(collection(db, 'bookings'), (snap) => {
     BK_STATE.bookings = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => {
-        const ta = a.createdAt?.seconds || 0;
-        const tb = b.createdAt?.seconds || 0;
-        return tb - ta;
-      });
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
     renderKpis(container);
     renderActiveTab(container);
   }, () => showToast('تعذر تحميل الحجوزات — تأكد من نشر قواعد Firestore.', 'error'));
@@ -257,7 +254,6 @@ function renderActiveTab(container) {
   if (window.lucide) window.lucide.createIcons();
 }
 
-// ===================== التبويب 1: قائمة الطلبات والحجوزات =====================
 function renderListTab(body) {
   body.innerHTML = `
     <div class="space-y-4">
@@ -352,9 +348,11 @@ function renderBookingCards(listEl) {
             <span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${meta.badgeClass}">${meta.label}</span>
             ${overdue ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-red-600 text-white">متأخر عن الإرجاع!</span>' : ''}
           </div>
-          <div class="text-xs font-extrabold text-[#0B2A5B] flex items-center gap-1.5">
-            <i data-lucide="calendar" class="w-4 h-4 text-[#2563EB]"></i>
-            <span>${formatArabicDate(b.pickupDate)} ← ${formatArabicDate(b.returnDate)}</span>
+          <div class="text-xs font-extrabold text-[#0B2A5B] flex items-center gap-1.5 flex-wrap">
+            <i data-lucide="calendar-clock" class="w-4 h-4 text-[#2563EB]"></i>
+            <span>${formatArabicDate(b.pickupDate)} ${b.pickupTime ? `(${formatArabicTime(b.pickupTime)})` : ''}</span>
+            <span class="text-slate-400">←</span>
+            <span>${formatArabicDate(b.returnDate)} ${b.returnTime ? `(${formatArabicTime(b.returnTime)})` : ''}</span>
           </div>
         </div>
 
@@ -376,7 +374,6 @@ function renderBookingCards(listEl) {
           </div>
         </div>
 
-        <!-- أزرار الإجراءات -->
         <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <button data-bk-det="${b.id}" class="text-xs font-black text-[#2563EB] hover:underline flex items-center gap-1">
             <i data-lucide="eye" class="w-3.5 h-3.5"></i>
@@ -409,37 +406,25 @@ function renderBookingCards(listEl) {
     `;
   }).join('');
 
-  listEl.querySelectorAll('[data-bk-det]').forEach((el) => {
-    el.onclick = () => openBookingDetailsModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkDet));
-  });
-  listEl.querySelectorAll('[data-bk-approve]').forEach((el) => {
-    el.onclick = () => handleApproveBooking(BK_STATE.bookings.find((x) => x.id === el.dataset.bkApprove));
-  });
-  listEl.querySelectorAll('[data-bk-reject]').forEach((el) => {
-    el.onclick = () => handleStatusReasonAction(BK_STATE.bookings.find((x) => x.id === el.dataset.bkReject), 'rejected');
-  });
-  listEl.querySelectorAll('[data-bk-cancel]').forEach((el) => {
-    el.onclick = () => handleStatusReasonAction(BK_STATE.bookings.find((x) => x.id === el.dataset.bkCancel), 'cancelled');
-  });
-  listEl.querySelectorAll('[data-bk-pickup]').forEach((el) => {
-    el.onclick = () => openPickupHandoverModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkPickup));
-  });
-  listEl.querySelectorAll('[data-bk-return]').forEach((el) => {
-    el.onclick = () => openReturnHandoverModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkReturn));
-  });
-  listEl.querySelectorAll('[data-bk-edit]').forEach((el) => {
-    el.onclick = () => openEditBookingModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkEdit));
-  });
+  listEl.querySelectorAll('[data-bk-det]').forEach((el) => { el.onclick = () => openBookingDetailsModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkDet)); });
+  listEl.querySelectorAll('[data-bk-approve]').forEach((el) => { el.onclick = () => handleApproveBooking(BK_STATE.bookings.find((x) => x.id === el.dataset.bkApprove)); });
+  listEl.querySelectorAll('[data-bk-reject]').forEach((el) => { el.onclick = () => handleStatusReasonAction(BK_STATE.bookings.find((x) => x.id === el.dataset.bkReject), 'rejected'); });
+  listEl.querySelectorAll('[data-bk-cancel]').forEach((el) => { el.onclick = () => handleStatusReasonAction(BK_STATE.bookings.find((x) => x.id === el.dataset.bkCancel), 'cancelled'); });
+  listEl.querySelectorAll('[data-bk-pickup]').forEach((el) => { el.onclick = () => openPickupHandoverModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkPickup)); });
+  listEl.querySelectorAll('[data-bk-return]').forEach((el) => { el.onclick = () => openReturnHandoverModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkReturn)); });
+  listEl.querySelectorAll('[data-bk-edit]').forEach((el) => { el.onclick = () => openEditBookingModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkEdit)); });
 
   if (window.lucide) window.lucide.createIcons();
 }
 
 function buildQuickWhatsAppButton(b) {
   let msg = '';
+  const pTime = b.pickupTime ? ` الساعة ${formatArabicTime(b.pickupTime)}` : '';
+  const rTime = b.returnTime ? ` الساعة ${formatArabicTime(b.returnTime)}` : '';
   if (isOverdueBooking(b)) {
-    msg = `سلام ونعمة أ/ ${b.requesterName}، تذكير لطيف من مركز أم النور بخصوص حجز كود (${b.code})، كان موعد الإرجاع يوم ${b.returnDate}. برجاء التنسيق لتسليم الأدوات في أقرب وقت.`;
+    msg = `سلام ونعمة أ/ ${b.requesterName}، تذكير لطيف من مركز أم النور بخصوص حجز كود (${b.code})، كان موعد الإرجاع يوم ${b.returnDate}${rTime}. برجاء التنسيق لتسليم الأدوات في أقرب وقت.`;
   } else if (b.status === 'approved') {
-    msg = `سلام ونعمة أ/ ${b.requesterName}، تم قبول وتأكيد حجزك في مركز أم النور بكود (${b.code}).\nموعد الاستلام: ${b.pickupDate}\nموعد الإرجاع: ${b.returnDate}\nمواعيد المركز: ${BK_STATE.rules.workingHours}`;
+    msg = `سلام ونعمة أ/ ${b.requesterName}، تم قبول وتأكيد حجزك في مركز أم النور بكود (${b.code}).\nموعد الاستلام: ${b.pickupDate}${pTime}\nموعد الإرجاع: ${b.returnDate}${rTime}\nمواعيد المركز: ${formatScheduleSummary(BK_STATE.rules)}`;
   } else if (b.status === 'rejected') {
     msg = `سلام ونعمة أ/ ${b.requesterName}، نعتذر عن عدم إمكانية تنفيذ طلب الحجز كود (${b.code}) في الوقت الحالي.${b.adminNote ? ' السبب: ' + b.adminNote : ''}`;
   } else {
@@ -450,11 +435,9 @@ function buildQuickWhatsAppButton(b) {
   return `<a href="${url}" target="_blank" rel="noopener" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-extrabold flex items-center gap-1" title="إرسال رسالة واتساب جاهزة"><i data-lucide="message-circle" class="w-3.5 h-3.5"></i>واتساب</a>`;
 }
 
-// ===================== تحديث الحالة (قبول / رفض / إلغاء) مع تزامن bookingSlots =====================
 async function handleApproveBooking(b) {
   if (!b || !requireOnline()) return;
 
-  // فحص أي تعارض مع حجوزات مؤكدة أو مستلمة بالفعل قبل القبول
   const confirmedSlots = BK_STATE.bookings.filter((x) => x.id !== b.id && (x.status === 'approved' || x.status === 'handed_over'));
   const warnings = [];
   for (const reqItem of (b.items || [])) {
@@ -519,7 +502,6 @@ async function handleStatusReasonAction(b, newStatus) {
   }
 }
 
-// ===================== نافذة تنفيذ التسليم للخادم =====================
 function openPickupHandoverModal(b) {
   if (!b) return;
   const modal = document.createElement('div');
@@ -596,7 +578,6 @@ function openPickupHandoverModal(b) {
   };
 }
 
-// ===================== نافذة استلام الإرجاع للمركز (مع تحويل التالف للصيانة تلقائياً) =====================
 function openReturnHandoverModal(b) {
   if (!b) return;
   const modal = document.createElement('div');
@@ -712,7 +693,6 @@ function openReturnHandoverModal(b) {
   };
 }
 
-// ===================== نافذة التفاصيل الكاملة + عرض البطاقة المحمي =====================
 function openBookingDetailsModal(b) {
   if (!b) return;
   const meta = BOOKING_STATUS_META[b.status] || BOOKING_STATUS_META.pending;
@@ -735,13 +715,13 @@ function openBookingDetailsModal(b) {
           <div><span class="text-slate-500 block text-[11px]">مقدم الطلب</span><strong class="text-[#0B2A5B]">${escapeHtml(b.requesterName)}</strong></div>
           <div><span class="text-slate-500 block text-[11px]">الموبايل</span><strong class="text-[#0B2A5B]">${escapeHtml(b.requesterPhone)}</strong></div>
           <div><span class="text-slate-500 block text-[11px]">${b.type === 'external' ? 'الكنيسة' : 'الخدمة / الأسرة'}</span><strong class="text-[#0B2A5B]">${escapeHtml(b.type === 'external' ? b.churchName : b.serviceName)}</strong></div>
-          <div><span class="text-slate-500 block text-[11px]">الفترة</span><strong class="text-[#0B2A5B]">${formatArabicDate(b.pickupDate)} ← ${formatArabicDate(b.returnDate)}</strong></div>
+          <div><span class="text-slate-500 block text-[11px]">موعد الاستلام</span><strong class="text-[#0B2A5B]">${formatArabicDate(b.pickupDate)} ${b.pickupTime ? `— ${formatArabicTime(b.pickupTime)}` : ''}</strong></div>
+          <div><span class="text-slate-500 block text-[11px]">موعد الإرجاع</span><strong class="text-[#0B2A5B]">${formatArabicDate(b.returnDate)} ${b.returnTime ? `— ${formatArabicTime(b.returnTime)}` : ''}</strong></div>
           ${b.priestInfo ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">أبونا الكاهن / أمين الخدمة</span><strong>${escapeHtml(b.priestInfo)}</strong></div>` : ''}
           ${b.purpose ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">الدرس / المناسبة</span><strong>${escapeHtml(b.purpose)}</strong></div>` : ''}
           ${b.notes ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">ملاحظات مقدم الطلب</span><strong>${escapeHtml(b.notes)}</strong></div>` : ''}
         </div>
 
-        <!-- الأصناف -->
         <div class="border border-slate-200 rounded-2xl overflow-hidden">
           <div class="bg-[#EBF3FF] px-4 py-2 font-black text-[#0B2A5B] text-xs">الأصناف المطلوبة</div>
           <div class="divide-y divide-slate-100">
@@ -766,7 +746,6 @@ function openBookingDetailsModal(b) {
           </div>
         ` : ''}
 
-        <!-- قسم البطاقة الشخصية المحمي -->
         ${b.hasIdImage ? `
           <div class="border border-teal-200 bg-teal-50/50 rounded-2xl p-4 space-y-2.5">
             <div class="flex items-center justify-between">
@@ -814,7 +793,6 @@ function openBookingDetailsModal(b) {
   }
 }
 
-// ===================== نافذة تعديل مواعيد وكميات الحجز =====================
 function openEditBookingModal(b) {
   if (!b) return;
   const modal = document.createElement('div');
@@ -829,11 +807,19 @@ function openEditBookingModal(b) {
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ الاستلام</label>
-            <input id="eb-pickup" type="date" required value="${b.pickupDate}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+            <input id="eb-pickup" type="date" required value="${b.pickupDate}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">وقت الاستلام</label>
+            <input id="eb-pickup-time" type="time" value="${b.pickupTime || '17:00'}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ الإرجاع</label>
-            <input id="eb-return" type="date" required value="${b.returnDate}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+            <input id="eb-return" type="date" required value="${b.returnDate}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">وقت الإرجاع</label>
+            <input id="eb-return-time" type="time" value="${b.returnTime || '19:00'}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
           </div>
         </div>
         <div class="space-y-2">
@@ -863,7 +849,9 @@ function openEditBookingModal(b) {
     e.preventDefault();
     if (!requireOnline()) return;
     const pickupDate = modal.querySelector('#eb-pickup').value;
+    const pickupTime = modal.querySelector('#eb-pickup-time').value;
     const returnDate = modal.querySelector('#eb-return').value;
+    const returnTime = modal.querySelector('#eb-return-time').value;
     if (returnDate < pickupDate) {
       showToast('تاريخ الإرجاع يجب أن يكون بعد أو نفس تاريخ الاستلام.', 'error');
       return;
@@ -885,19 +873,12 @@ function openEditBookingModal(b) {
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'bookings', b.id), {
-        pickupDate,
-        returnDate,
-        days,
-        items: updatedItems,
-        adminNote,
-        updatedAt: serverTimestamp()
+        pickupDate, pickupTime, returnDate, returnTime, days, items: updatedItems, adminNote, updatedAt: serverTimestamp()
       });
       batch.set(doc(db, 'bookingSlots', b.id), {
-        pickupDate,
-        returnDate,
+        pickupDate, pickupTime, returnDate, returnTime,
         items: updatedItems.map((x) => ({ itemId: x.itemId, name: x.name, qty: x.qty })),
-        adminNote,
-        updatedAt: serverTimestamp()
+        adminNote, updatedAt: serverTimestamp()
       }, { merge: true });
       await batch.commit();
       showToast('تم تعديل الحجز بنجاح.', 'success');
@@ -908,7 +889,6 @@ function openEditBookingModal(b) {
   };
 }
 
-// ===================== نافذة إضافة حجز يدوي سريع من لوحة الإدارة =====================
 function openManualBookingModal() {
   if (!BK_STATE.items.length) {
     showToast('أضف عناصر في قسم المحتويات أولاً قبل عمل حجز يدوي.', 'warning');
@@ -967,8 +947,16 @@ function openManualBookingModal() {
             <input id="mb-pickup" type="date" required value="${today}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
           </div>
           <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">وقت الاستلام</label>
+            <input id="mb-pickup-time" type="time" value="17:00" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ الإرجاع</label>
             <input id="mb-return" type="date" required value="${addDaysISO(today, 2)}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">وقت الإرجاع</label>
+            <input id="mb-return-time" type="time" value="19:00" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
           </div>
         </div>
 
@@ -999,7 +987,9 @@ function openManualBookingModal() {
     const type = modal.querySelector('#mb-type').value;
     const status = modal.querySelector('#mb-status').value;
     const pickupDate = modal.querySelector('#mb-pickup').value;
+    const pickupTime = modal.querySelector('#mb-pickup-time').value;
     const returnDate = modal.querySelector('#mb-return').value;
+    const returnTime = modal.querySelector('#mb-return-time').value;
     if (returnDate < pickupDate) { showToast('تاريخ الإرجاع غير صحيح.', 'error'); return; }
 
     const days = diffDaysInclusive(pickupDate, returnDate);
@@ -1021,12 +1011,7 @@ function openManualBookingModal() {
       const ref = doc(collection(db, 'bookings'));
       const batch = writeBatch(db);
       batch.set(ref, {
-        code,
-        type,
-        status,
-        pickupDate,
-        returnDate,
-        days,
+        code, type, status, pickupDate, pickupTime, returnDate, returnTime, days,
         requesterName: modal.querySelector('#mb-name').value.trim(),
         requesterPhone: normalizeDigits(modal.querySelector('#mb-phone').value),
         serviceName: type === 'internal' ? org : '',
@@ -1042,15 +1027,9 @@ function openManualBookingModal() {
         updatedAt: serverTimestamp()
       });
       batch.set(doc(db, 'bookingSlots', ref.id), {
-        bookingId: ref.id,
-        code,
-        type,
-        status,
-        pickupDate,
-        returnDate,
+        bookingId: ref.id, code, type, status, pickupDate, pickupTime, returnDate, returnTime,
         items: chosen.map((x) => ({ itemId: x.itemId, name: x.name, qty: x.qty })),
-        adminNote: '',
-        updatedAt: serverTimestamp()
+        adminNote: '', updatedAt: serverTimestamp()
       });
       await batch.commit();
       showToast(`تم تسجيل الحجز اليدوي بنجاح (${code}).`, 'success');
@@ -1061,7 +1040,6 @@ function openManualBookingModal() {
   };
 }
 
-// ===================== التبويب 2: الجدول الأسبوعي التفاعلي =====================
 function renderWeeklyTab(body) {
   const daysArr = Array.from({ length: 7 }, (_, i) => addDaysISO(BK_STATE.weekStartISO, i));
   const weekEndISO = daysArr[6];
@@ -1094,14 +1072,14 @@ function renderWeeklyTab(body) {
               <div class="space-y-1.5 flex-1">
                 ${pickups.map((b) => `
                   <button data-wk-open="${b.id}" class="w-full text-right p-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 transition">
-                    <span class="block text-[10px] font-black text-blue-700">⬆ تسليم للخادم (${escapeHtml(b.code)})</span>
+                    <span class="block text-[10px] font-black text-blue-700">⬆ تسليم ${b.pickupTime ? formatArabicTime(b.pickupTime) : ''} (${escapeHtml(b.code)})</span>
                     <span class="block text-[11px] font-bold text-[#0B2A5B] truncate">${escapeHtml(b.requesterName)}</span>
                   </button>
                 `).join('')}
 
                 ${returns.map((b) => `
                   <button data-wk-open="${b.id}" class="w-full text-right p-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 transition">
-                    <span class="block text-[10px] font-black text-amber-800">⬇ موعد إرجاع (${escapeHtml(b.code)})</span>
+                    <span class="block text-[10px] font-black text-amber-800">⬇ إرجاع ${b.returnTime ? formatArabicTime(b.returnTime) : ''} (${escapeHtml(b.code)})</span>
                     <span class="block text-[11px] font-bold text-[#0B2A5B] truncate">${escapeHtml(b.requesterName)}</span>
                   </button>
                 `).join('')}
@@ -1123,7 +1101,6 @@ function renderWeeklyTab(body) {
   });
 }
 
-// ===================== التبويب 3: التقارير والملخص المالي =====================
 function renderReportsTab(body) {
   const inRange = BK_STATE.bookings.filter((b) =>
     datesOverlap(b.pickupDate, b.returnDate, BK_STATE.reportFrom, BK_STATE.reportTo)
@@ -1135,7 +1112,6 @@ function renderReportsTab(body) {
     .filter((b) => b.status !== 'rejected' && b.status !== 'cancelled')
     .reduce((s, b) => s + Number(b.estimatedTotal || 0), 0);
 
-  // أكثر الأصناف طلباً
   const itemFreq = {};
   for (const b of inRange) {
     if (b.status === 'rejected' || b.status === 'cancelled') continue;
@@ -1201,74 +1177,230 @@ function renderReportsTab(body) {
   body.querySelector('#rep-export-btn').onclick = () => exportBookingsExcel(inRange);
 }
 
-// ===================== نافذة تعديل مواعيد وشروط وتنبيهات الحجز =====================
+// ===================== نافذة إعدادات أيام وساعات العمل + شروط منفصلة لكنيستنا والكنائس التانية =====================
 function openBookingRulesModal() {
-  const r = BK_STATE.rules;
+  const r = mergeBookingRules(BK_STATE.rules);
+  let activeSubTab = 'schedule'; // schedule | internal | external
+
   const modal = document.createElement('div');
-  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
   modal.innerHTML = `
-    <div class="bg-white rounded-3xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+    <div class="bg-white rounded-3xl max-w-3xl w-full max-h-[93vh] flex flex-col overflow-hidden shadow-2xl border border-[#C5D7F5]">
       <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
-        <h3 class="font-black text-base">إعدادات المواعيد والشروط وبوابات الحجز</h3>
-        <button class="br-close p-1 rounded-lg hover:bg-white/15">✕</button>
+        <div>
+          <h3 class="font-black text-base">إعدادات أيام العمل والشروط وبوابات الحجز</h3>
+          <p class="text-[11px] text-[#C5D7F5]">حدد الأيام والساعات المفتوحة، واضبط شروط كنيستنا والكنائس التانية كل واحدة لوحدها</p>
+        </div>
+        <button type="button" class="br-close p-1 rounded-lg hover:bg-white/15">✕</button>
       </div>
-      <form id="br-form" class="p-5 overflow-y-auto space-y-4 flex-1">
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label class="flex items-center justify-between bg-slate-50 px-3.5 py-3 rounded-2xl border border-slate-200 cursor-pointer">
-            <span class="text-xs font-extrabold text-[#0B2A5B]">إيقاف حجز كنيستنا مؤقتاً</span>
+
+      <!-- تبويبات واضحة داخل الإعدادات -->
+      <div class="px-5 pt-3 bg-slate-50 border-b border-slate-200">
+        <div class="grid grid-cols-3 gap-2 pb-3">
+          <button type="button" data-br-tab="schedule" class="py-2 rounded-xl text-xs font-black bg-[#0B2A5B] text-white shadow">1. أيام وساعات العمل</button>
+          <button type="button" data-br-tab="internal" class="py-2 rounded-xl text-xs font-black bg-white border border-slate-200 text-slate-700">2. شروط كنيستنا</button>
+          <button type="button" data-br-tab="external" class="py-2 rounded-xl text-xs font-black bg-white border border-slate-200 text-slate-700">3. شروط الكنائس التانية</button>
+        </div>
+      </div>
+
+      <form id="br-form" class="p-5 overflow-y-auto space-y-5 flex-1">
+        <!-- القسم 1: أيام وساعات العمل (إجباري اختيار يوم على الأقل) -->
+        <div data-br-panel="schedule" class="space-y-4">
+          <div class="bg-[#EBF3FF] border border-[#C5D7F5] rounded-2xl p-3.5 text-xs text-[#0B2A5B] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p class="font-black">اختر الأيام التي يكون فيها المركز مفتوحاً (إجباري يوم واحد على الأقل)</p>
+              <p class="text-slate-600 mt-0.5">أي يوم غير مفعّل هنا سيتم <strong>قفله تلقائياً</strong> في تقويم الحجز ولن يستطيع أحد اختياره.</p>
+            </div>
+            <button type="button" id="br-apply-all-hours" class="px-3 py-1.5 rounded-xl bg-white border border-[#0B2A5B]/20 text-[#0B2A5B] text-[11px] font-extrabold hover:bg-[#0B2A5B] hover:text-white transition shrink-0">
+              توحيد التوقيت لكل الأيام المفتوحة
+            </button>
+          </div>
+
+          <div class="space-y-2">
+            ${WEEKDAYS_ORDER.map((w) => {
+              const cfg = r.weeklySchedule[w.day];
+              return `
+                <div data-day-row="${w.day}" class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl border ${cfg.open ? 'border-[#2563EB]/40 bg-[#EBF3FF]/35' : 'border-slate-200 bg-slate-50/70'}">
+                  <label class="flex items-center gap-3 cursor-pointer min-w-[130px]">
+                    <span class="toggle-switch">
+                      <input type="checkbox" data-day-open="${w.day}" ${cfg.open ? 'checked' : ''} />
+                      <span class="toggle-slider"></span>
+                    </span>
+                    <span class="text-sm font-black text-[#0B2A5B]">${w.name}</span>
+                    <span data-day-badge="${w.day}" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full ${cfg.open ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'}">
+                      ${cfg.open ? 'مفتوح' : 'مغلق'}
+                    </span>
+                  </label>
+
+                  <div class="flex items-center gap-2 text-xs font-bold ${cfg.open ? '' : 'opacity-40 pointer-events-none'}" data-day-times="${w.day}">
+                    <span class="text-slate-500">من</span>
+                    <input type="time" data-day-from="${w.day}" value="${cfg.from}" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-black text-[#0B2A5B]" />
+                    <span class="text-slate-500">حتى</span>
+                    <input type="time" data-day-to="${w.day}" value="${cfg.to}" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-black text-[#0B2A5B]" />
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">فاصل اختيار الساعة</label>
+              <select id="br-step" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#0B2A5B]">
+                <option value="30" ${r.timeStepMinutes === 30 ? 'selected' : ''}>كل نصف ساعة (مثال: 5:00، 5:30)</option>
+                <option value="60" ${r.timeStepMinutes === 60 ? 'selected' : ''}>كل ساعة كاملة (مثال: 5:00، 6:00)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">رقم واتساب المركز (اختياري)</label>
+              <input id="br-wa" type="tel" value="${escapeHtml(r.whatsappNumber || '')}" placeholder="01xxxxxxxxx"
+                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-bold" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">حد أقصى لأيام الحجز (0 = مفتوح)</label>
+              <input id="br-max-days" type="number" min="0" max="90" value="${r.maxBookingDays || 0}"
+                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-black" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة إضافية لمواعيد العمل (اختياري)</label>
+            <input id="br-hours-note" type="text" value="${escapeHtml(r.workingHoursNote || '')}" placeholder="مثال: أو بالتنسيق المسبق مع مسؤول المركز"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold" />
+          </div>
+        </div>
+
+        <!-- القسم 2: إعدادات وشروط كنيستنا (اللينك الداخلي) -->
+        <div data-br-panel="internal" class="hidden space-y-4">
+          <label class="flex items-center justify-between bg-[#EBF3FF]/60 px-4 py-3 rounded-2xl border border-[#C5D7F5] cursor-pointer">
+            <div>
+              <span class="text-xs font-black text-[#0B2A5B] block">إيقاف لينك حجز كنيستنا مؤقتاً</span>
+              <span class="text-[11px] text-slate-500">عند التفعيل لن يتمكن أحد من إرسال حجوزات داخلية حتى تعيد فتحه.</span>
+            </div>
             <span class="toggle-switch"><input id="br-pause-in" type="checkbox" ${r.pauseInternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
           </label>
-          <label class="flex items-center justify-between bg-slate-50 px-3.5 py-3 rounded-2xl border border-slate-200 cursor-pointer">
-            <span class="text-xs font-extrabold text-[#0B2A5B]">إيقاف حجز الكنائس التانية مؤقتاً</span>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية (في لينك كنيستنا فقط)</label>
+            <textarea id="br-notice-in" rows="2" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.noticeInternal || '')}</textarea>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">شروط وتعليمات حجز كنيستنا (كل شرط في سطر)</label>
+            <textarea id="br-terms-in" rows="5" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.termsInternal || '')}</textarea>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">قائمة الخدمات والأسر (تظهر في لينك كنيستنا — كل خدمة في سطر)</label>
+            <textarea id="br-services" rows="5" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml((r.internalServices || []).join('\n'))}</textarea>
+          </div>
+        </div>
+
+        <!-- القسم 3: إعدادات وشروط الكنائس التانية (اللينك الخارجي) -->
+        <div data-br-panel="external" class="hidden space-y-4">
+          <label class="flex items-center justify-between bg-teal-50 px-4 py-3 rounded-2xl border border-teal-200 cursor-pointer">
+            <div>
+              <span class="text-xs font-black text-teal-950 block">إيقاف لينك حجز الكنائس التانية مؤقتاً</span>
+              <span class="text-[11px] text-teal-700">عند التفعيل يُغلق الحجز للكنائس الخارجية فقط مع استمرار حجز كنيستنا عادي.</span>
+            </div>
             <span class="toggle-switch"><input id="br-pause-ext" type="checkbox" ${r.pauseExternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
           </label>
-        </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">الحد الأقصى لمدة الحجز (أيام)</label>
-            <input id="br-max-days" type="number" min="1" max="60" value="${r.maxBookingDays || 7}"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black" />
+            <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية (في لينك الكنائس التانية فقط)</label>
+            <textarea id="br-notice-ext" rows="2" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.noticeExternal || '')}</textarea>
           </div>
+
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">رقم واتساب المركز للتواصل (اختياري)</label>
-            <input id="br-wa" type="tel" value="${escapeHtml(r.whatsappNumber || '')}" placeholder="01xxxxxxxxx"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
+            <label class="block text-xs font-bold text-slate-700 mb-1">شروط وتعليمات حجز الكنائس التانية (كل شرط في سطر)</label>
+            <textarea id="br-terms-ext" rows="6" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.termsExternal || '')}</textarea>
           </div>
-        </div>
-
-        <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية أعلى لينكات الحجز</label>
-          <textarea id="br-notice" rows="2" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.noticeBanner || '')}</textarea>
-        </div>
-
-        <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">مواعيد العمل والاستلام والتسليم</label>
-          <textarea id="br-hours" rows="2" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.workingHours || '')}</textarea>
-        </div>
-
-        <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">شروط وتعليمات الحجز (كل شرط في سطر)</label>
-          <textarea id="br-terms" rows="4" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.terms || '')}</textarea>
-        </div>
-
-        <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">قائمة الخدمات والأسر (للينك الداخلي — كل خدمة في سطر)</label>
-          <textarea id="br-services" rows="4" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml((r.internalServices || []).join('\n'))}</textarea>
         </div>
       </form>
+
       <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
         <button type="button" class="br-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
-        <button type="submit" form="br-form" class="px-6 py-2.5 rounded-xl bg-[#0B2A5B] text-white text-xs font-black">حفظ القواعد</button>
+        <button type="submit" form="br-form" class="px-6 py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-black shadow">حفظ الإعدادات والقواعد</button>
       </div>
     </div>
   `;
   document.body.appendChild(modal);
   modal.querySelectorAll('.br-close').forEach((x) => (x.onclick = () => modal.remove()));
 
+  // التبديل بين التبويبات الـ 3 داخل نافذة الإعدادات
+  const switchTab = (tab) => {
+    activeSubTab = tab;
+    modal.querySelectorAll('[data-br-tab]').forEach((b) => {
+      const active = b.dataset.brTab === tab;
+      b.className = `py-2 rounded-xl text-xs font-black transition ${active ? 'bg-[#0B2A5B] text-white shadow' : 'bg-white border border-slate-200 text-slate-700 hover:border-[#2563EB]'}`;
+    });
+    modal.querySelectorAll('[data-br-panel]').forEach((p) => {
+      p.classList.toggle('hidden', p.dataset.brPanel !== tab);
+    });
+  };
+  modal.querySelectorAll('[data-br-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.brTab); });
+
+  // تحديث شكل الصف عند فتح/إغلاق أي يوم
+  modal.querySelectorAll('[data-day-open]').forEach((chk) => {
+    chk.onchange = () => {
+      const d = chk.dataset.dayOpen;
+      const row = modal.querySelector(`[data-day-row="${d}"]`);
+      const badge = modal.querySelector(`[data-day-badge="${d}"]`);
+      const times = modal.querySelector(`[data-day-times="${d}"]`);
+      const open = chk.checked;
+      row.className = `flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl border ${open ? 'border-[#2563EB]/40 bg-[#EBF3FF]/35' : 'border-slate-200 bg-slate-50/70'}`;
+      badge.className = `text-[10px] font-extrabold px-2 py-0.5 rounded-full ${open ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'}`;
+      badge.textContent = open ? 'مفتوح' : 'مغلق';
+      times.classList.toggle('opacity-40', !open);
+      times.classList.toggle('pointer-events-none', !open);
+    };
+  });
+
+  // توحيد التوقيت لكل الأيام المفتوحة بناءً على أول يوم مفتوح
+  modal.querySelector('#br-apply-all-hours').onclick = () => {
+    const firstOpen = WEEKDAYS_ORDER.find((w) => modal.querySelector(`[data-day-open="${w.day}"]`).checked);
+    if (!firstOpen) {
+      showToast('فعّل يوماً واحداً على الأقل أولاً.', 'warning');
+      return;
+    }
+    const baseFrom = modal.querySelector(`[data-day-from="${firstOpen.day}"]`).value;
+    const baseTo = modal.querySelector(`[data-day-to="${firstOpen.day}"]`).value;
+    WEEKDAYS_ORDER.forEach((w) => {
+      if (modal.querySelector(`[data-day-open="${w.day}"]`).checked) {
+        modal.querySelector(`[data-day-from="${w.day}"]`).value = baseFrom;
+        modal.querySelector(`[data-day-to="${w.day}"]`).value = baseTo;
+      }
+    });
+    showToast(`تم توحيد التوقيت (${formatArabicTime(baseFrom)} — ${formatArabicTime(baseTo)}) لكل الأيام المفتوحة.`, 'success');
+  };
+
+  // الحفظ والتحقق الإجباري من وجود يوم مفتوح وتوقيت صحيح
   modal.querySelector('#br-form').onsubmit = async (e) => {
     e.preventDefault();
     if (!requireOnline()) return;
+
+    const weeklySchedule = {};
+    let openCount = 0;
+    for (const w of WEEKDAYS_ORDER) {
+      const open = modal.querySelector(`[data-day-open="${w.day}"]`).checked;
+      const from = modal.querySelector(`[data-day-from="${w.day}"]`).value || '17:00';
+      const to = modal.querySelector(`[data-day-to="${w.day}"]`).value || '21:00';
+      if (open) {
+        openCount++;
+        if (timeToMinutes(to) <= timeToMinutes(from)) {
+          switchTab('schedule');
+          showToast(`توقيت يوم ${w.name} غير صحيح: وقت الإغلاق يجب أن يكون بعد وقت الفتح.`, 'error');
+          return;
+        }
+      }
+      weeklySchedule[w.day] = { open, from, to };
+    }
+
+    if (openCount === 0) {
+      switchTab('schedule');
+      showToast('إجباري تحديد يوم عمل مفتوح واحد على الأقل.', 'error');
+      return;
+    }
 
     const services = modal.querySelector('#br-services').value
       .split('\n')
@@ -1277,17 +1409,21 @@ function openBookingRulesModal() {
 
     try {
       await setDoc(doc(db, 'system', 'bookingRules'), {
-        pauseInternal: modal.querySelector('#br-pause-in').checked,
-        pauseExternal: modal.querySelector('#br-pause-ext').checked,
-        maxBookingDays: Math.max(1, Number(modal.querySelector('#br-max-days').value || 7)),
+        weeklySchedule,
+        timeStepMinutes: Number(modal.querySelector('#br-step').value) === 60 ? 60 : 30,
+        workingHoursNote: modal.querySelector('#br-hours-note').value.trim(),
+        maxBookingDays: Math.max(0, Number(modal.querySelector('#br-max-days').value || 0)),
         whatsappNumber: normalizeDigits(modal.querySelector('#br-wa').value),
-        noticeBanner: modal.querySelector('#br-notice').value.trim(),
-        workingHours: modal.querySelector('#br-hours').value.trim(),
-        terms: modal.querySelector('#br-terms').value.trim(),
+        pauseInternal: modal.querySelector('#br-pause-in').checked,
+        noticeInternal: modal.querySelector('#br-notice-in').value.trim(),
+        termsInternal: modal.querySelector('#br-terms-in').value.trim(),
         internalServices: services.length ? services : DEFAULT_BOOKING_RULES.internalServices,
+        pauseExternal: modal.querySelector('#br-pause-ext').checked,
+        noticeExternal: modal.querySelector('#br-notice-ext').value.trim(),
+        termsExternal: modal.querySelector('#br-terms-ext').value.trim(),
         updatedAt: serverTimestamp()
       }, { merge: true });
-      showToast('تم حفظ قواعد ومواعيد الحجز وتطبيقها فوراً على اللينكات.', 'success');
+      showToast('تم حفظ أيام وساعات العمل والشروط وتطبيقها فوراً على لينكات الحجز!', 'success');
       modal.remove();
     } catch {
       showToast('فشل حفظ الإعدادات.', 'error');
@@ -1308,7 +1444,9 @@ function exportBookingsExcel(list) {
     'الموبايل': b.requesterPhone || '',
     'الكنيسة / الخدمة': b.type === 'external' ? (b.churchName || '') : (b.serviceName || ''),
     'تاريخ الاستلام': b.pickupDate || '',
+    'وقت الاستلام': b.pickupTime ? formatArabicTime(b.pickupTime) : '',
     'تاريخ الإرجاع': b.returnDate || '',
+    'وقت الإرجاع': b.returnTime ? formatArabicTime(b.returnTime) : '',
     'الأصناف': (b.items || []).map((x) => `${x.name} (×${x.qty})`).join(' | '),
     'التقديري': b.estimatedTotal ?? 0,
     'المدفوع': b.paidAmount ?? 0,

@@ -22,11 +22,18 @@ import {
 } from "./state.js";
 import {
   DEFAULT_BOOKING_RULES,
+  WEEKDAYS_ORDER,
   BOOKING_STATUS_META,
+  mergeBookingRules,
   getTodayISO,
   addDaysISO,
   diffDaysInclusive,
   formatArabicDate,
+  formatArabicTime,
+  isDateOpen,
+  getTimeSlotsForDate,
+  findNextOpenDate,
+  formatScheduleSummary,
   calcAvailableQty,
   getUnitPrice,
   calcCartTotal,
@@ -45,18 +52,61 @@ const PORTAL = {
     aiEnabled: true,
     modules: { bookings: true }
   },
-  rules: { ...DEFAULT_BOOKING_RULES },
+  rules: mergeBookingRules(DEFAULT_BOOKING_RULES),
   customFields: [],
   categories: [],
   items: [],
   slots: [],
-  pickupDate: getTodayISO(),
-  returnDate: addDaysISO(getTodayISO(), 2),
+  pickupDate: '',
+  pickupTime: '',
+  returnDate: '',
+  returnTime: '',
   selectedCatId: 'all',
   searchQuery: '',
   cart: {}, // itemId -> qty
-  loaded: { cfg: false, items: false, slots: false }
+  loaded: { cfg: false, rules: false, items: false, slots: false }
 };
+
+function ensureValidSelectedDatesAndTimes() {
+  const today = getTodayISO();
+
+  // ضمان أن تاريخ الاستلام يوم مفتوح >= اليوم
+  if (!PORTAL.pickupDate || PORTAL.pickupDate < today || !isDateOpen(PORTAL.pickupDate, PORTAL.rules)) {
+    PORTAL.pickupDate = findNextOpenDate(today, PORTAL.rules);
+  }
+
+  // ضمان أن تاريخ الإرجاع يوم مفتوح >= تاريخ الاستلام
+  const maxDays = Number(PORTAL.rules.maxBookingDays || 0);
+  const maxReturnISO = maxDays > 0 && PORTAL.pickupDate ? addDaysISO(PORTAL.pickupDate, maxDays - 1) : '';
+
+  if (
+    !PORTAL.returnDate ||
+    PORTAL.returnDate < PORTAL.pickupDate ||
+    !isDateOpen(PORTAL.returnDate, PORTAL.rules) ||
+    (maxReturnISO && PORTAL.returnDate > maxReturnISO)
+  ) {
+    // نختار أقرب يوم مفتوح بعد تاريخ الاستلام (أو نفس اليوم لو مفيش غيره)
+    const nextAfterPickup = PORTAL.pickupDate ? findNextOpenDate(addDaysISO(PORTAL.pickupDate, 1), PORTAL.rules) : '';
+    if (nextAfterPickup && (!maxReturnISO || nextAfterPickup <= maxReturnISO)) {
+      PORTAL.returnDate = nextAfterPickup;
+    } else {
+      PORTAL.returnDate = PORTAL.pickupDate;
+    }
+  }
+
+  // ضبط ساعات الاستلام المتاحة لليوم المختار
+  const pickupSlots = getTimeSlotsForDate(PORTAL.pickupDate, PORTAL.rules);
+  if (!pickupSlots.some((s) => s.value === PORTAL.pickupTime)) {
+    PORTAL.pickupTime = pickupSlots[0]?.value || '';
+  }
+
+  // ضبط ساعات الإرجاع المتاحة لليوم المختار
+  const minRetTime = PORTAL.returnDate === PORTAL.pickupDate ? PORTAL.pickupTime : null;
+  const returnSlots = getTimeSlotsForDate(PORTAL.returnDate, PORTAL.rules, minRetTime);
+  if (!returnSlots.some((s) => s.value === PORTAL.returnTime)) {
+    PORTAL.returnTime = returnSlots[returnSlots.length > 1 ? 1 : 0]?.value || returnSlots[0]?.value || '';
+  }
+}
 
 function initPortal() {
   document.getElementById('portal-btn-track')?.addEventListener('click', openTrackModal);
@@ -82,11 +132,15 @@ function initPortal() {
   }, () => { PORTAL.loaded.cfg = true; renderPortal(); });
 
   onSnapshot(doc(db, 'system', 'bookingRules'), (snap) => {
-    if (snap.exists()) {
-      PORTAL.rules = { ...DEFAULT_BOOKING_RULES, ...snap.data() };
-    }
+    PORTAL.rules = mergeBookingRules(snap.exists() ? snap.data() : {});
+    PORTAL.loaded.rules = true;
+    ensureValidSelectedDatesAndTimes();
     renderPortal();
-  }, () => {});
+  }, () => {
+    PORTAL.loaded.rules = true;
+    ensureValidSelectedDatesAndTimes();
+    renderPortal();
+  });
 
   onSnapshot(doc(db, 'system', 'inventorySchema'), (snap) => {
     PORTAL.customFields = snap.exists()
@@ -123,7 +177,7 @@ function initPortal() {
 
 function renderPortal() {
   const root = document.getElementById('portal-root');
-  if (!PORTAL.loaded.cfg || !PORTAL.loaded.items) return;
+  if (!PORTAL.loaded.cfg || !PORTAL.loaded.items || !PORTAL.loaded.rules) return;
 
   if (PORTAL.config.maintenanceMode || PORTAL.config.modules?.bookings === false) {
     root.innerHTML = renderStatusBox('wrench', 'الحجز غير متاح مؤقتاً', 'يجري حالياً تحديث نظام مركز أم النور، برجاء المحاولة لاحقاً.');
@@ -144,10 +198,36 @@ function renderPortal() {
     return;
   }
 
-  // إذا تم بناء الهيكل بالفعل، نحدث فقط الإشعارات والكتالوج بدون تصفير البحث
+  ensureValidSelectedDatesAndTimes();
+
+  if (!PORTAL.pickupDate) {
+    root.innerHTML = renderStatusBox('calendar-x', 'لا توجد أيام عمل مفتوحة حالياً', 'برجاء مراجعة مسؤول المركز لتحديد أيام وساعات العمل المتاحة للحجز.');
+    document.getElementById('portal-cart-bar').classList.add('hidden');
+    if (window.lucide) window.lucide.createIcons();
+    return;
+  }
+
+  const noticeText = MODE === 'external' ? PORTAL.rules.noticeExternal : PORTAL.rules.noticeInternal;
+  const hoursSummary = formatScheduleSummary(PORTAL.rules);
+
   if (!document.getElementById('portal-dates-card')) {
-    const today = getTodayISO();
     root.innerHTML = `
+      <!-- شريط خطوات الحجز السريعة -->
+      <div class="grid grid-cols-3 gap-2 text-center text-[11px] sm:text-xs font-extrabold">
+        <div class="bg-white rounded-2xl py-2.5 px-2 border border-[#C5D7F5] text-[#0B2A5B] shadow-xs">
+          <span class="inline-flex w-5 h-5 rounded-full bg-[#0B2A5B] text-white items-center justify-center text-[10px] ml-1">1</span>
+          حدد الميعاد
+        </div>
+        <div class="bg-white rounded-2xl py-2.5 px-2 border border-[#C5D7F5] text-[#0B2A5B] shadow-xs">
+          <span class="inline-flex w-5 h-5 rounded-full bg-[#2563EB] text-white items-center justify-center text-[10px] ml-1">2</span>
+          اختر الوسائل
+        </div>
+        <div class="bg-white rounded-2xl py-2.5 px-2 border border-[#C5D7F5] text-[#0B2A5B] shadow-xs">
+          <span class="inline-flex w-5 h-5 rounded-full bg-emerald-600 text-white items-center justify-center text-[10px] ml-1">3</span>
+          سجّل بياناتك وأكّد
+        </div>
+      </div>
+
       <!-- شريط التنبيه والمواعيد -->
       <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-[#C5D7F5] space-y-3">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -157,39 +237,73 @@ function renderPortal() {
           </span>
           <button id="portal-btn-rules" class="text-xs font-extrabold text-[#2563EB] hover:underline flex items-center gap-1 w-fit">
             <i data-lucide="info" class="w-3.5 h-3.5"></i>
-            مواعيد العمل وشروط الحجز
+            مواعيد العمل وشروط حجز ${MODE === 'external' ? 'الكنائس الخارجية' : 'كنيستنا'}
           </button>
         </div>
         <p id="portal-notice-text" class="text-xs sm:text-sm text-slate-700 leading-relaxed font-semibold"></p>
         <div class="bg-slate-50 rounded-2xl px-3.5 py-2.5 text-xs text-slate-600 flex items-start gap-2 border border-slate-200/70">
           <i data-lucide="clock" class="w-4 h-4 text-[#0B2A5B] shrink-0 mt-0.5"></i>
-          <div><strong class="text-[#0B2A5B]">مواعيد الاستلام والتسليم:</strong> <span id="portal-hours-text"></span></div>
+          <div><strong class="text-[#0B2A5B]">أيام وساعات عمل المركز:</strong> <span id="portal-hours-text"></span></div>
         </div>
       </div>
 
-      <!-- الخطوة 1: اختيار التواريخ لحساب المتاح لحظياً -->
-      <div id="portal-dates-card" class="bg-gradient-to-l from-[#0B2A5B] to-[#174082] text-white rounded-3xl p-4 sm:p-5 shadow-lg space-y-3">
+      <!-- الخطوة 1: اختيار تاريخ ووقت الاستلام والإرجاع (الأيام المغلقة مقفولة تلقائياً) -->
+      <div id="portal-dates-card" class="bg-gradient-to-l from-[#0B2A5B] to-[#174082] text-white rounded-3xl p-4 sm:p-5 shadow-lg space-y-3.5">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <h2 class="text-sm sm:text-base font-black flex items-center gap-2">
-            <i data-lucide="calendar-range" class="w-5 h-5 text-[#C5D7F5]"></i>
-            1. حدد تاريخ الاستلام وتاريخ الإرجاع
+            <i data-lucide="calendar-clock" class="w-5 h-5 text-[#C5D7F5]"></i>
+            1. حدد يوم ووقت الاستلام والإرجاع
           </h2>
-          <span id="portal-days-badge" class="px-3 py-1 rounded-full bg-white/15 text-xs font-extrabold"></span>
+          <span class="text-[11px] text-[#C5D7F5] font-bold">الأيام التي يكون فيها المركز مغلقاً مقفولة تلقائياً</span>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div class="bg-white/10 rounded-2xl p-3 border border-white/15">
-            <label class="block text-[11px] text-[#C5D7F5] font-bold mb-1">تاريخ الاستلام من المركز</label>
-            <input id="portal-pickup" type="date" min="${today}" value="${PORTAL.pickupDate}"
-              class="w-full px-3 py-2 rounded-xl bg-white text-[#0B2A5B] text-sm font-extrabold outline-none" />
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <!-- الاستلام -->
+          <div class="bg-white/10 rounded-2xl p-3.5 border border-white/15 space-y-2.5">
+            <p class="text-xs font-black text-[#C5D7F5] flex items-center gap-1.5">
+              <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
+              موعد الاستلام من المركز
+            </p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[10px] text-white/80 font-bold mb-1">يوم الاستلام</label>
+                <button type="button" id="portal-pickup-date-btn"
+                  class="w-full px-3 py-2.5 rounded-xl bg-white text-[#0B2A5B] text-xs sm:text-sm font-black flex items-center justify-between gap-2 hover:bg-[#EBF3FF] transition">
+                  <span id="portal-pickup-date-label">—</span>
+                  <i data-lucide="calendar" class="w-4 h-4 text-[#2563EB] shrink-0"></i>
+                </button>
+              </div>
+              <div>
+                <label class="block text-[10px] text-white/80 font-bold mb-1">ساعة الاستلام</label>
+                <select id="portal-pickup-time"
+                  class="w-full px-3 py-2.5 rounded-xl bg-white text-[#0B2A5B] text-xs sm:text-sm font-black outline-none"></select>
+              </div>
+            </div>
           </div>
-          <div class="bg-white/10 rounded-2xl p-3 border border-white/15">
-            <label class="block text-[11px] text-[#C5D7F5] font-bold mb-1">تاريخ الإرجاع للمركز</label>
-            <input id="portal-return" type="date" min="${PORTAL.pickupDate}" value="${PORTAL.returnDate}"
-              class="w-full px-3 py-2 rounded-xl bg-white text-[#0B2A5B] text-sm font-extrabold outline-none" />
+
+          <!-- الإرجاع -->
+          <div class="bg-white/10 rounded-2xl p-3.5 border border-white/15 space-y-2.5">
+            <p class="text-xs font-black text-[#C5D7F5] flex items-center gap-1.5">
+              <i data-lucide="arrow-down-left" class="w-4 h-4"></i>
+              موعد الإرجاع للمركز
+            </p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[10px] text-white/80 font-bold mb-1">يوم الإرجاع</label>
+                <button type="button" id="portal-return-date-btn"
+                  class="w-full px-3 py-2.5 rounded-xl bg-white text-[#0B2A5B] text-xs sm:text-sm font-black flex items-center justify-between gap-2 hover:bg-[#EBF3FF] transition">
+                  <span id="portal-return-date-label">—</span>
+                  <i data-lucide="calendar" class="w-4 h-4 text-[#2563EB] shrink-0"></i>
+                </button>
+              </div>
+              <div>
+                <label class="block text-[10px] text-white/80 font-bold mb-1">ساعة الإرجاع</label>
+                <select id="portal-return-time"
+                  class="w-full px-3 py-2.5 rounded-xl bg-white text-[#0B2A5B] text-xs sm:text-sm font-black outline-none"></select>
+              </div>
+            </div>
           </div>
         </div>
-        <p id="portal-date-warning" class="hidden text-xs bg-amber-400/20 border border-amber-300/40 text-amber-100 rounded-xl px-3 py-2 font-bold"></p>
       </div>
 
       <!-- الخطوة 2: الأقسام والبحث -->
@@ -209,39 +323,53 @@ function renderPortal() {
 
     document.getElementById('portal-btn-rules').onclick = openRulesModal;
 
-    const pickupEl = document.getElementById('portal-pickup');
-    const returnEl = document.getElementById('portal-return');
-
-    const onDateChange = () => {
-      const maxDays = Math.max(1, Number(PORTAL.rules.maxBookingDays || 7));
-      let p = pickupEl.value || getTodayISO();
-      if (p < getTodayISO()) { p = getTodayISO(); pickupEl.value = p; }
-      returnEl.min = p;
-
-      let r = returnEl.value || p;
-      if (r < p) { r = p; returnEl.value = r; }
-
-      const warnEl = document.getElementById('portal-date-warning');
-      const days = diffDaysInclusive(p, r);
-      if (days > maxDays) {
-        r = addDaysISO(p, maxDays - 1);
-        returnEl.value = r;
-        warnEl.textContent = `الحد الأقصى لمدة الحجز المسموح بها هو ${maxDays} أيام — تم ضبط تاريخ الإرجاع تلقائياً.`;
-        warnEl.classList.remove('hidden');
-      } else {
-        warnEl.classList.add('hidden');
-      }
-
-      PORTAL.pickupDate = p;
-      PORTAL.returnDate = r;
-      reconcileCartWithAvailability();
-      updateDatesHeader();
-      renderCatalog();
-      updateCartBar();
+    document.getElementById('portal-pickup-date-btn').onclick = () => {
+      openCustomCalendarModal({
+        title: 'اختر يوم الاستلام من المركز',
+        selectedISO: PORTAL.pickupDate,
+        minISO: getTodayISO(),
+        maxISO: '',
+        onSelect: (iso) => {
+          PORTAL.pickupDate = iso;
+          ensureValidSelectedDatesAndTimes();
+          reconcileCartWithAvailability();
+          syncDateTimeControls();
+          renderCatalog();
+          updateCartBar();
+        }
+      });
     };
 
-    pickupEl.addEventListener('change', onDateChange);
-    returnEl.addEventListener('change', onDateChange);
+    document.getElementById('portal-return-date-btn').onclick = () => {
+      const maxDays = Number(PORTAL.rules.maxBookingDays || 0);
+      const maxISO = maxDays > 0 && PORTAL.pickupDate ? addDaysISO(PORTAL.pickupDate, maxDays - 1) : '';
+      openCustomCalendarModal({
+        title: 'اختر يوم الإرجاع للمركز',
+        selectedISO: PORTAL.returnDate,
+        minISO: PORTAL.pickupDate || getTodayISO(),
+        maxISO,
+        onSelect: (iso) => {
+          PORTAL.returnDate = iso;
+          ensureValidSelectedDatesAndTimes();
+          reconcileCartWithAvailability();
+          syncDateTimeControls();
+          renderCatalog();
+          updateCartBar();
+        }
+      });
+    };
+
+    document.getElementById('portal-pickup-time').addEventListener('change', (e) => {
+      PORTAL.pickupTime = e.target.value;
+      ensureValidSelectedDatesAndTimes();
+      syncDateTimeControls();
+      updateCartBar();
+    });
+
+    document.getElementById('portal-return-time').addEventListener('change', (e) => {
+      PORTAL.returnTime = e.target.value;
+      updateCartBar();
+    });
 
     document.getElementById('portal-search').addEventListener('input', (e) => {
       PORTAL.searchQuery = e.target.value;
@@ -249,20 +377,147 @@ function renderPortal() {
     });
   }
 
-  document.getElementById('portal-notice-text').textContent = PORTAL.rules.noticeBanner || '';
-  document.getElementById('portal-hours-text').textContent = PORTAL.rules.workingHours || '';
-  updateDatesHeader();
+  document.getElementById('portal-notice-text').textContent = noticeText || '';
+  document.getElementById('portal-hours-text').textContent = hoursSummary;
+  syncDateTimeControls();
   renderCategoriesBar();
   renderCatalog();
   updateCartBar();
   if (window.lucide) window.lucide.createIcons();
 }
 
-function updateDatesHeader() {
-  const badge = document.getElementById('portal-days-badge');
-  if (!badge) return;
-  const days = diffDaysInclusive(PORTAL.pickupDate, PORTAL.returnDate);
-  badge.textContent = `مدة الحجز: ${days} ${days === 1 ? 'يوم' : days === 2 ? 'يومان' : days <= 10 ? 'أيام' : 'يوماً'}`;
+function syncDateTimeControls() {
+  const pLbl = document.getElementById('portal-pickup-date-label');
+  const rLbl = document.getElementById('portal-return-date-label');
+  const pTimeSel = document.getElementById('portal-pickup-time');
+  const rTimeSel = document.getElementById('portal-return-time');
+  if (!pLbl || !rLbl || !pTimeSel || !rTimeSel) return;
+
+  pLbl.textContent = formatArabicDate(PORTAL.pickupDate);
+  rLbl.textContent = formatArabicDate(PORTAL.returnDate);
+
+  const pSlots = getTimeSlotsForDate(PORTAL.pickupDate, PORTAL.rules);
+  pTimeSel.innerHTML = pSlots.length
+    ? pSlots.map((s) => `<option value="${s.value}" ${s.value === PORTAL.pickupTime ? 'selected' : ''}>${s.label}</option>`).join('')
+    : `<option value="">غير متاح</option>`;
+
+  const minRetTime = PORTAL.returnDate === PORTAL.pickupDate ? PORTAL.pickupTime : null;
+  const rSlots = getTimeSlotsForDate(PORTAL.returnDate, PORTAL.rules, minRetTime);
+  rTimeSel.innerHTML = rSlots.length
+    ? rSlots.map((s) => `<option value="${s.value}" ${s.value === PORTAL.returnTime ? 'selected' : ''}>${s.label}</option>`).join('')
+    : `<option value="">غير متاح</option>`;
+}
+
+// ===================== تقويم عربي تفاعلي يقفل الأيام المغلقة تماماً =====================
+function openCustomCalendarModal({ title, selectedISO, minISO, maxISO, onSelect }) {
+  const initialDate = selectedISO || minISO || getTodayISO();
+  let [viewYear, viewMonth] = initialDate.split('-').map(Number); // viewMonth: 1..12
+
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4';
+
+  const monthNames = [
+    'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+    'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'
+  ];
+
+  function renderCal() {
+    const firstDayJs = new Date(viewYear, viewMonth - 1, 1).getDay(); // 0 Sun..6 Sat
+    // ترتيب الأعمدة يبدأ من السبت (6 -> 0, 0 -> 1, 1 -> 2, ..., 5 -> 6)
+    const startOffset = (firstDayJs + 1) % 7;
+    const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
+
+    const cells = [];
+    for (let i = 0; i < startOffset; i++) {
+      cells.push(`<div></div>`);
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = `${viewYear}-${String(viewMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const openDay = isDateOpen(iso, PORTAL.rules);
+      const beforeMin = minISO && iso < minISO;
+      const afterMax = maxISO && iso > maxISO;
+      const disabled = !openDay || beforeMin || afterMax;
+      const isSelected = iso === selectedISO;
+
+      if (disabled) {
+        cells.push(`
+          <button type="button" disabled title="المركز مغلق في هذا اليوم"
+            class="h-10 rounded-xl bg-slate-100 text-slate-300 text-xs font-bold line-through cursor-not-allowed flex items-center justify-center">
+            ${day}
+          </button>
+        `);
+      } else {
+        cells.push(`
+          <button type="button" data-cal-iso="${iso}"
+            class="h-10 rounded-xl text-xs font-black transition flex items-center justify-center ${
+              isSelected
+                ? 'bg-[#0B2A5B] text-white shadow-md ring-2 ring-[#C5D7F5]'
+                : 'bg-[#EBF3FF] text-[#0B2A5B] hover:bg-[#2563EB] hover:text-white'
+            }">
+            ${day}
+          </button>
+        `);
+      }
+    }
+
+    const openDayNames = WEEKDAYS_ORDER
+      .filter((w) => PORTAL.rules.weeklySchedule[w.day]?.open)
+      .map((w) => w.name)
+      .join('، ');
+
+    modal.innerHTML = `
+      <div class="bg-white rounded-3xl max-w-sm w-full overflow-hidden shadow-2xl border border-[#C5D7F5]">
+        <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+          <h3 class="font-black text-sm sm:text-base">${escapeHtml(title)}</h3>
+          <button type="button" class="cal-close p-1 rounded-lg hover:bg-white/15">✕</button>
+        </div>
+
+        <div class="p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <button type="button" id="cal-prev-m" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0B2A5B] text-xs font-black">‹ السابق</button>
+            <span class="font-black text-[#0B2A5B] text-sm">${monthNames[viewMonth - 1]} ${viewYear}</span>
+            <button type="button" id="cal-next-m" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0B2A5B] text-xs font-black">التالي ›</button>
+          </div>
+
+          <div class="grid grid-cols-7 gap-1 text-center text-[11px] font-extrabold text-slate-500 pt-1">
+            ${WEEKDAYS_ORDER.map((w) => `<span>${w.short}</span>`).join('')}
+          </div>
+
+          <div class="grid grid-cols-7 gap-1.5">
+            ${cells.join('')}
+          </div>
+
+          <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-[#EBF3FF] border border-[#2563EB]/30 inline-block"></span> متاح (${escapeHtml(openDayNames)})</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-slate-200 inline-block"></span> مغلق</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    modal.querySelector('.cal-close').onclick = () => modal.remove();
+    modal.querySelector('#cal-prev-m').onclick = () => {
+      viewMonth--;
+      if (viewMonth < 1) { viewMonth = 12; viewYear--; }
+      renderCal();
+    };
+    modal.querySelector('#cal-next-m').onclick = () => {
+      viewMonth++;
+      if (viewMonth > 12) { viewMonth = 1; viewYear++; }
+      renderCal();
+    };
+    modal.querySelectorAll('[data-cal-iso]').forEach((btn) => {
+      btn.onclick = () => {
+        onSelect(btn.dataset.calIso);
+        modal.remove();
+      };
+    });
+  }
+
+  document.body.appendChild(modal);
+  modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+  renderCal();
 }
 
 function reconcileCartWithAvailability() {
@@ -338,8 +593,8 @@ function renderCatalog() {
   if (!filtered.length) {
     grid.innerHTML = `
       <div class="col-span-full bg-white rounded-3xl p-10 text-center border border-slate-200">
-        <p class="font-black text-[#0B2A5B]">لا توجد وسائل مطابقة للبحث حالياً</p>
-        <p class="text-xs text-slate-500 mt-1">جرّب كلمة بحث أخرى أو اختر "كل الأقسام".</p>
+        <p class="font-black text-[#0B2A5B]">لا توجد وسائل معروضة حالياً</p>
+        <p class="text-xs text-slate-500 mt-1">فور إضافة الوسائل في قسم المحتويات، سيختار الخادم منها ثم يضغط "استكمال بيانات الحجز" لكتابة بياناته.</p>
       </div>
     `;
     return;
@@ -409,15 +664,9 @@ function renderCatalog() {
     `;
   }).join('');
 
-  grid.querySelectorAll('[data-cart-add]').forEach((btn) => {
-    btn.onclick = () => changeCartQty(btn.dataset.cartAdd, 1);
-  });
-  grid.querySelectorAll('[data-cart-inc]').forEach((btn) => {
-    btn.onclick = () => changeCartQty(btn.dataset.cartInc, 1);
-  });
-  grid.querySelectorAll('[data-cart-dec]').forEach((btn) => {
-    btn.onclick = () => changeCartQty(btn.dataset.cartDec, -1);
-  });
+  grid.querySelectorAll('[data-cart-add]').forEach((btn) => { btn.onclick = () => changeCartQty(btn.dataset.cartAdd, 1); });
+  grid.querySelectorAll('[data-cart-inc]').forEach((btn) => { btn.onclick = () => changeCartQty(btn.dataset.cartInc, 1); });
+  grid.querySelectorAll('[data-cart-dec]').forEach((btn) => { btn.onclick = () => changeCartQty(btn.dataset.cartDec, -1); });
 
   if (window.lucide) window.lucide.createIcons();
 }
@@ -462,12 +711,12 @@ function updateCartBar() {
   const totalAmount = calcCartTotal(detailed, MODE, PORTAL.config.pricingMode, days);
 
   document.getElementById('portal-cart-count').textContent =
-    `${detailed.length} أصناف (${totalPieces} قطعة) — ${formatArabicDate(PORTAL.pickupDate)} ← ${formatArabicDate(PORTAL.returnDate)}`;
+    `${detailed.length} أصناف (${totalPieces} قطعة) — ${formatArabicDate(PORTAL.pickupDate)} (${formatArabicTime(PORTAL.pickupTime)})`;
   document.getElementById('portal-cart-total').textContent =
     totalAmount > 0 ? `الإجمالي التقديري: ${totalAmount} جنيه` : 'بدون رسوم ثابتة / حسب البركة';
 }
 
-// ===================== نافذة إتمام طلب الحجز =====================
+// ===================== نافذة تسجيل بيانات الخادم وإتمام الحجز =====================
 function openCheckoutModal() {
   const detailed = getCartDetailedItems();
   if (!detailed.length) return;
@@ -477,6 +726,8 @@ function openCheckoutModal() {
   const services = Array.isArray(PORTAL.rules.internalServices) && PORTAL.rules.internalServices.length
     ? PORTAL.rules.internalServices
     : DEFAULT_BOOKING_RULES.internalServices;
+  const portalTerms = (MODE === 'external' ? PORTAL.rules.termsExternal : PORTAL.rules.termsInternal) || '';
+  const termsLines = portalTerms.split('\n').filter(Boolean);
 
   let idCardDataUrl = '';
   let idAiResult = null;
@@ -487,8 +738,11 @@ function openCheckoutModal() {
     <div class="bg-white rounded-3xl max-w-2xl w-full max-h-[93vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
         <div>
-          <h3 class="font-black text-base">تأكيد وإرسال طلب الحجز</h3>
-          <p class="text-[11px] text-[#C5D7F5]">${formatArabicDate(PORTAL.pickupDate)} حتى ${formatArabicDate(PORTAL.returnDate)} (${days} ${days === 1 ? 'يوم' : 'أيام'})</p>
+          <h3 class="font-black text-base">تسجيل بياناتك وتأكيد الحجز</h3>
+          <p class="text-[11px] text-[#C5D7F5]">
+            الاستلام: ${formatArabicDate(PORTAL.pickupDate)} الساعة ${formatArabicTime(PORTAL.pickupTime)} •
+            الإرجاع: ${formatArabicDate(PORTAL.returnDate)} الساعة ${formatArabicTime(PORTAL.returnTime)}
+          </p>
         </div>
         <button class="co-close p-1 rounded-lg hover:bg-white/15">✕</button>
       </div>
@@ -553,7 +807,6 @@ function openCheckoutModal() {
             </div>
           </div>
 
-          <!-- صورة البطاقة الشخصية (مطلوبة للكنائس الخارجية) -->
           <div class="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-2.5">
             <div class="flex items-center justify-between gap-2">
               <label class="text-xs font-black text-amber-950 flex items-center gap-1.5">
@@ -580,13 +833,23 @@ function openCheckoutModal() {
 
         <div>
           <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظات إضافية (اختياري)</label>
-          <textarea id="co-notes" rows="2" placeholder="أي تفاصيل عن موعد الاستلام أو احتياجات إضافية..."
+          <textarea id="co-notes" rows="2" placeholder="أي تفاصيل إضافية..."
             class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"></textarea>
         </div>
 
-        <label class="flex items-start gap-2.5 bg-slate-50 p-3 rounded-2xl border border-slate-200 cursor-pointer text-xs font-bold text-slate-700">
+        <!-- عرض الشروط الخاصة بهذا اللينك تحديداً قبل الموافقة -->
+        ${termsLines.length ? `
+          <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1.5 text-[11px] text-slate-700">
+            <p class="font-black text-[#0B2A5B]">شروط حجز ${MODE === 'external' ? 'الكنائس الخارجية' : 'كنيستنا'}:</p>
+            <ul class="list-disc pr-4 space-y-1">
+              ${termsLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
+            </ul>
+          </div>
+        ` : ''}
+
+        <label class="flex items-start gap-2.5 bg-[#EBF3FF]/50 p-3 rounded-2xl border border-[#C5D7F5] cursor-pointer text-xs font-bold text-[#0B2A5B]">
           <input id="co-agree" type="checkbox" required class="w-4 h-4 mt-0.5 shrink-0" />
-          <span>أتعهد بالالتزام بمواعيد الاستلام والإرجاع والمحافظة على جميع أدوات مركز أم النور بحالتها السليمة.</span>
+          <span>قرأت وأوافق على جميع الشروط المذكورة أعلاه وأتعهد بالالتزام بموعد الاستلام والإرجاع.</span>
         </label>
       </form>
 
@@ -603,7 +866,6 @@ function openCheckoutModal() {
 
   modal.querySelectorAll('.co-close').forEach((b) => (b.onclick = () => modal.remove()));
 
-  // معالجة صورة البطاقة + فحص Gemini الآمن للكنائس الخارجية
   const idInput = modal.querySelector('#co-id-input');
   if (idInput) {
     idInput.addEventListener('change', async (e) => {
@@ -645,7 +907,6 @@ function openCheckoutModal() {
     });
   }
 
-  // إرسال الحجز
   modal.querySelector('#checkout-form').onsubmit = async (e) => {
     e.preventDefault();
     if (!requireOnline()) return;
@@ -661,12 +922,15 @@ function openCheckoutModal() {
       showToast('رقم الموبايل غير صحيح (11 رقماً ويبدأ بـ 010 أو 011 أو 012 أو 015).', 'error');
       return;
     }
+    if (!isDateOpen(PORTAL.pickupDate, PORTAL.rules) || !isDateOpen(PORTAL.returnDate, PORTAL.rules)) {
+      showToast('يجب اختيار أيام مفتوحة فقط من أيام عمل المركز.', 'error');
+      return;
+    }
     if (MODE === 'external' && !idCardDataUrl) {
       showToast('يجب رفع صورة البطاقة الشخصية لإتمام حجز الكنائس الخارجية.', 'error');
       return;
     }
 
-    // إعادة التحقق النهائي من التوفر قبل الحفظ لمنع أي تعارض لحظي
     for (const ci of detailed) {
       const avail = calcAvailableQty(ci, PORTAL.pickupDate, PORTAL.returnDate, PORTAL.slots);
       if (ci.qty > avail) {
@@ -702,7 +966,9 @@ function openCheckoutModal() {
         type: MODE,
         status,
         pickupDate: PORTAL.pickupDate,
+        pickupTime: PORTAL.pickupTime,
         returnDate: PORTAL.returnDate,
+        returnTime: PORTAL.returnTime,
         days,
         requesterName: name,
         requesterPhone: phone,
@@ -727,7 +993,9 @@ function openCheckoutModal() {
         type: MODE,
         status,
         pickupDate: PORTAL.pickupDate,
+        pickupTime: PORTAL.pickupTime,
         returnDate: PORTAL.returnDate,
+        returnTime: PORTAL.returnTime,
         items: itemsPayload.map((x) => ({ itemId: x.itemId, name: x.name, qty: x.qty })),
         adminNote: '',
         updatedAt: serverTimestamp()
@@ -738,8 +1006,7 @@ function openCheckoutModal() {
       batch.set(slotRef, slotDoc);
 
       if (MODE === 'external') {
-        const idRef = doc(db, 'bookingIds', bookingRef.id);
-        batch.set(idRef, {
+        batch.set(doc(db, 'bookingIds', bookingRef.id), {
           bookingId: bookingRef.id,
           code,
           idImage: idCardDataUrl,
@@ -750,7 +1017,6 @@ function openCheckoutModal() {
 
       await batch.commit();
 
-      // تفريغ السلة وعرض شاشة التأكيد
       PORTAL.cart = {};
       renderCatalog();
       updateCartBar();
@@ -773,7 +1039,7 @@ function openSuccessModal(booking) {
     ? 'تم تأكيد حجزك تلقائياً!'
     : 'تم استلام طلبك وهو الآن قيد مراجعة مسؤول المركز.';
 
-  const waMsg = `سلام ونعمة، قمت بعمل طلب حجز في مركز أم النور:\nكود الحجز: ${booking.code}\nالاسم: ${booking.requesterName}\nالفترة: ${booking.pickupDate} إلى ${booking.returnDate}\nعدد الأصناف: ${booking.items.length}`;
+  const waMsg = `سلام ونعمة، قمت بعمل طلب حجز في مركز أم النور:\nكود الحجز: ${booking.code}\nالاسم: ${booking.requesterName}\nالاستلام: ${booking.pickupDate} الساعة ${formatArabicTime(booking.pickupTime)}\nالإرجاع: ${booking.returnDate} الساعة ${formatArabicTime(booking.returnTime)}\nعدد الأصناف: ${booking.items.length}`;
   const waUrl = PORTAL.rules.whatsappNumber ? buildWhatsAppUrl(PORTAL.rules.whatsappNumber, waMsg) : '';
 
   modal.innerHTML = `
@@ -793,8 +1059,8 @@ function openSuccessModal(booking) {
       </div>
 
       <div class="text-xs text-right bg-slate-50 rounded-2xl p-3.5 space-y-1 border border-slate-200">
-        <p><strong>الاستلام:</strong> ${formatArabicDate(booking.pickupDate)}</p>
-        <p><strong>الإرجاع:</strong> ${formatArabicDate(booking.returnDate)}</p>
+        <p><strong>الاستلام:</strong> ${formatArabicDate(booking.pickupDate)} — الساعة ${formatArabicTime(booking.pickupTime)}</p>
+        <p><strong>الإرجاع:</strong> ${formatArabicDate(booking.returnDate)} — الساعة ${formatArabicTime(booking.returnTime)}</p>
         ${booking.estimatedTotal > 0 ? `<p><strong>الإجمالي التقديري:</strong> ${booking.estimatedTotal} جنيه</p>` : ''}
       </div>
 
@@ -863,7 +1129,8 @@ function openTrackModal() {
             <span class="font-black text-[#0B2A5B] text-base">${escapeHtml(d.code)}</span>
             <span class="px-2.5 py-1 rounded-full border font-extrabold ${meta.badgeClass}">${meta.label}</span>
           </div>
-          <p><strong>الفترة:</strong> ${formatArabicDate(d.pickupDate)} ← ${formatArabicDate(d.returnDate)}</p>
+          <p><strong>الاستلام:</strong> ${formatArabicDate(d.pickupDate)} ${d.pickupTime ? `(${formatArabicTime(d.pickupTime)})` : ''}</p>
+          <p><strong>الإرجاع:</strong> ${formatArabicDate(d.returnDate)} ${d.returnTime ? `(${formatArabicTime(d.returnTime)})` : ''}</p>
           <div class="border-t border-slate-200 pt-2 space-y-1">
             <p class="font-extrabold text-[#0B2A5B]">الأصناف المطلوبة:</p>
             ${(d.items || []).map((x) => `<p>• ${escapeHtml(x.name)} (× ${x.qty})</p>`).join('')}
@@ -880,25 +1147,31 @@ function openTrackModal() {
 function openRulesModal() {
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
-  const termsLines = String(PORTAL.rules.terms || '').split('\n').filter(Boolean);
+  const portalTerms = (MODE === 'external' ? PORTAL.rules.termsExternal : PORTAL.rules.termsInternal) || '';
+  const termsLines = portalTerms.split('\n').filter(Boolean);
+  const openRows = WEEKDAYS_ORDER.filter((w) => PORTAL.rules.weeklySchedule[w.day]?.open);
+
   modal.innerHTML = `
-    <div class="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl">
+    <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl">
       <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
-        <h3 class="font-black text-base">مواعيد العمل وشروط الحجز</h3>
+        <h3 class="font-black text-base">مواعيد العمل وشروط حجز ${MODE === 'external' ? 'الكنائس الخارجية' : 'كنيستنا'}</h3>
         <button class="rl-close p-1 rounded-lg hover:bg-white/15">✕</button>
       </div>
       <div class="p-5 space-y-4 text-xs sm:text-sm text-slate-700 leading-relaxed">
-        <div class="bg-[#EBF3FF] p-3.5 rounded-2xl border border-[#C5D7F5]">
-          <strong class="block text-[#0B2A5B] mb-1">مواعيد الاستلام والتسليم:</strong>
-          ${escapeHtml(PORTAL.rules.workingHours || '')}
+        <div class="bg-[#EBF3FF] p-3.5 rounded-2xl border border-[#C5D7F5] space-y-1.5">
+          <strong class="block text-[#0B2A5B]">أيام وساعات عمل المركز:</strong>
+          ${openRows.map((w) => {
+            const cfg = PORTAL.rules.weeklySchedule[w.day];
+            return `<div class="flex justify-between text-xs font-bold"><span>• ${w.name}</span><span class="text-[#0B2A5B]">${formatArabicTime(cfg.from)} — ${formatArabicTime(cfg.to)}</span></div>`;
+          }).join('')}
+          ${PORTAL.rules.workingHoursNote ? `<p class="text-[11px] text-slate-600 pt-1">${escapeHtml(PORTAL.rules.workingHoursNote)}</p>` : ''}
         </div>
         <div>
-          <strong class="block text-[#0B2A5B] mb-2">تعليمات وشروط الاستعارة:</strong>
+          <strong class="block text-[#0B2A5B] mb-2">تعليمات وشروط الاستعارة (${MODE === 'external' ? 'للكنائس التانية' : 'لخدام كنيستنا'}):</strong>
           <ul class="space-y-1.5 list-disc pr-5">
             ${termsLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
           </ul>
         </div>
-        <p class="text-xs text-slate-500 font-bold">الحد الأقصى لمدة الحجز: ${PORTAL.rules.maxBookingDays || 7} أيام.</p>
       </div>
     </div>
   `;
@@ -906,7 +1179,6 @@ function openRulesModal() {
   modal.addEventListener('click', (e) => { if (e.target === modal || e.target.closest('.rl-close')) modal.remove(); });
 }
 
-// ===================== مساعد التحضير الذكي داخل لينك حجز كنيستنا =====================
 function openPortalPrepModal() {
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';

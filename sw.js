@@ -1,4 +1,4 @@
-const CACHE_NAME = 'om-elnour-v3.0.0';
+const CACHE_NAME = 'om-elnour-v3.1.0';
 const APP_SHELL = [
   '/',
   '/index.html',
