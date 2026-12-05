@@ -1,0 +1,316 @@
+import { collection, onSnapshot, query, where } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { db } from "./firebase-config.js";
+import { APP_STATE, canSeeSection, hasPerm, isSuperAdmin } from "./state.js";
+import { initRouter, registerRoutes, navigate, goBack, renderRoute } from "./router.js";
+import { initAuthListener, initSystemConfigListener, loginUser, registerUser, logoutUser } from "./auth.js";
+import { renderSuperAdminView } from "./admin.js";
+import { renderSettingsView } from "./settings.js";
+
+let deferredPrompt = null;
+let unsubPendingBadge = null;
+
+// ===================== 1. تسجيل الـ Service Worker للتحديث اللحظي =====================
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').then((reg) => {
+    reg.addEventListener('updatefound', () => {
+      const newWorker = reg.installing;
+      newWorker?.addEventListener('statechange', () => {
+        if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+          document.getElementById('update-toast').classList.remove('hidden');
+        }
+      });
+    });
+  }).catch(() => {});
+}
+
+document.getElementById('btn-reload-app').addEventListener('click', () => window.location.reload());
+
+// ===================== 2. دعم تثبيت التطبيق (PWA Install) =====================
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  const btn = document.getElementById('btn-install-pwa');
+  btn.classList.remove('hidden');
+  btn.classList.add('flex');
+});
+
+document.getElementById('btn-install-pwa').addEventListener('click', async () => {
+  if (!deferredPrompt) return;
+  deferredPrompt.prompt();
+  await deferredPrompt.userChoice;
+  deferredPrompt = null;
+  document.getElementById('btn-install-pwa').classList.add('hidden');
+});
+
+// ===================== 3. مراقبة حالة الإنترنت =====================
+function updateOnlineStatus() {
+  APP_STATE.isOnline = navigator.onLine;
+  document.getElementById('offline-banner').classList.toggle('hidden', navigator.onLine);
+}
+window.addEventListener('online', updateOnlineStatus);
+window.addEventListener('offline', updateOnlineStatus);
+updateOnlineStatus();
+
+// ===================== 4. أحداث الدخول والتسجيل =====================
+const tabLogin = document.getElementById('tab-login');
+const tabRegister = document.getElementById('tab-register');
+const loginForm = document.getElementById('login-form');
+const registerForm = document.getElementById('register-form');
+
+tabLogin.addEventListener('click', () => {
+  loginForm.classList.remove('hidden');
+  registerForm.classList.add('hidden');
+  tabLogin.className = 'py-2.5 text-sm font-bold rounded-xl bg-[#0B2A5B] text-white shadow transition';
+  tabRegister.className = 'py-2.5 text-sm font-bold rounded-xl text-slate-600 hover:text-[#0B2A5B] transition';
+});
+
+tabRegister.addEventListener('click', () => {
+  registerForm.classList.remove('hidden');
+  loginForm.classList.add('hidden');
+  tabRegister.className = 'py-2.5 text-sm font-bold rounded-xl bg-[#0B2A5B] text-white shadow transition';
+  tabLogin.className = 'py-2.5 text-sm font-bold rounded-xl text-slate-600 hover:text-[#0B2A5B] transition';
+});
+
+loginForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('btn-login-submit');
+  btn.disabled = true;
+  btn.textContent = 'جاري الدخول...';
+  try {
+    await loginUser(
+      document.getElementById('login-identifier').value,
+      document.getElementById('login-password').value
+    );
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'دخول للتطبيق';
+  }
+});
+
+registerForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('btn-reg-submit');
+  btn.disabled = true;
+  btn.textContent = 'جاري إرسال الطلب...';
+  try {
+    await registerUser({
+      name: document.getElementById('reg-name').value,
+      phone: document.getElementById('reg-phone').value,
+      password: document.getElementById('reg-password').value
+    });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'إرسال طلب إنشاء الحساب';
+  }
+});
+
+document.getElementById('btn-logout').addEventListener('click', logoutUser);
+document.getElementById('btn-status-logout').addEventListener('click', logoutUser);
+document.getElementById('btn-status-refresh').addEventListener('click', () => window.location.reload());
+document.getElementById('btn-header-back').addEventListener('click', goBack);
+document.getElementById('header-logo-home').addEventListener('click', () => navigate('home'));
+
+// ===================== 5. الشبكة الرئيسية المربعية =====================
+function renderHomeGrid(container) {
+  const tiles = [
+    {
+      route: 'inventory',
+      show: canSeeSection('inventory'),
+      title: 'المحتويات',
+      desc: 'الأقسام، العرايس، الملابس والأدوات',
+      icon: 'boxes',
+      accent: '#2563EB',
+      bg: '#EBF3FF'
+    },
+    {
+      route: 'bookings',
+      show: canSeeSection('bookings'),
+      title: 'الحجوزات',
+      desc: 'طلبات الكنيسة والخارج والجدول الأسبوعي',
+      icon: 'calendar-check-2',
+      accent: '#0D9488',
+      bg: '#CCFBF1'
+    },
+    {
+      route: 'tracking',
+      show: canSeeSection('tracking'),
+      title: 'متابعة الخدام',
+      desc: 'الحضور، القداس، التناول والتقارير',
+      icon: 'clipboard-check',
+      accent: '#7C3AED',
+      bg: '#EDE9FE'
+    },
+    {
+      route: 'quiz',
+      show: canSeeSection('quiz'),
+      title: 'المسابقة',
+      desc: 'الأسئلة والتصحيح التلقائي واليدوي',
+      icon: 'trophy',
+      accent: '#D97706',
+      bg: '#FEF3C7'
+    },
+    {
+      route: 'treasury',
+      show: canSeeSection('treasury'),
+      title: 'الصندوق',
+      desc: 'الماليات والحسابات (قريباً)',
+      icon: 'wallet',
+      accent: '#059669',
+      bg: '#D1FAE5',
+      pill: 'قريباً'
+    },
+    {
+      route: 'settings',
+      show: hasPerm('users', 'approve') || hasPerm('users', 'managePermissions'),
+      title: 'الإعدادات والصلاحيات',
+      desc: 'قبول الخدام وتوزيع الصلاحيات',
+      icon: 'settings',
+      accent: '#0B2A5B',
+      bg: '#C5D7F5',
+      badge: APP_STATE.pendingUsersCount
+    },
+    {
+      route: 'super-admin',
+      show: isSuperAdmin(),
+      title: 'لوحة أدمن النظام',
+      desc: 'إعدادات عليا مخفية خاصة بك فقط',
+      icon: 'shield-check',
+      accent: '#BE123C',
+      bg: '#FFE4E6'
+    }
+  ].filter((t) => t.show);
+
+  container.innerHTML = `
+    <div class="mb-6 bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-[#C5D7F5]/60 flex items-center justify-between gap-4">
+      <div>
+        <h2 class="text-lg sm:text-xl font-black text-[#0B2A5B]">أهلاً بك، ${APP_STATE.profile?.name || ''}</h2>
+        <p class="text-xs text-slate-500 mt-0.5">اختر القسم الذي تريد العمل عليه</p>
+      </div>
+      <span class="px-3 py-1 rounded-full text-xs font-extrabold bg-[#EBF3FF] text-[#0B2A5B] shrink-0">
+        ${isSuperAdmin() ? 'أدمن النظام' : APP_STATE.profile?.role === 'manager' ? 'مسؤول مركز' : 'خادم بالمركز'}
+      </span>
+    </div>
+
+    ${tiles.length ? `
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+        ${tiles.map((t) => `
+          <button data-route="${t.route}" class="menu-tile" style="--tile-accent:${t.accent}; --tile-bg:${t.bg};">
+            ${t.badge ? `<span class="absolute top-3 left-3 bg-red-600 text-white text-[11px] font-black px-2 py-0.5 rounded-full shadow">${t.badge}</span>` : ''}
+            ${t.pill ? `<span class="absolute top-3 left-3 bg-emerald-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">${t.pill}</span>` : ''}
+            <div class="menu-tile-icon">
+              <i data-lucide="${t.icon}" class="w-7 h-7"></i>
+            </div>
+            <h3 class="text-sm sm:text-base font-black text-[#0B2A5B]">${t.title}</h3>
+            <p class="text-[11px] text-slate-500 mt-1 leading-snug">${t.desc}</p>
+          </button>
+        `).join('')}
+      </div>
+    ` : `
+      <div class="bg-white rounded-3xl p-8 text-center border border-slate-200">
+        <p class="font-bold text-slate-600">لم يتم فتح أي أقسام لحسابك بعد — تواصل مع مسؤول المركز.</p>
+      </div>
+    `}
+  `;
+
+  container.querySelectorAll('[data-route]').forEach((el) => {
+    el.addEventListener('click', () => navigate(el.dataset.route));
+  });
+}
+
+function renderComingSoon(title, desc, badgeText = 'قريباً') {
+  return (container) => {
+    container.innerHTML = `
+      <div class="bg-white rounded-3xl p-10 text-center shadow-sm border border-[#C5D7F5] max-w-lg mx-auto mt-6">
+        <div class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#EBF3FF] text-[#0B2A5B] flex items-center justify-center">
+          <i data-lucide="sparkles" class="w-8 h-8"></i>
+        </div>
+        <span class="inline-block px-3 py-1 rounded-full bg-[#C5D7F5]/60 text-[#0B2A5B] text-xs font-extrabold mb-3">${badgeText}</span>
+        <h2 class="text-2xl font-black text-[#0B2A5B] mb-2">${title}</h2>
+        <p class="text-sm text-slate-500 leading-relaxed">${desc}</p>
+      </div>
+    `;
+  };
+}
+
+// تسجيل المسارات
+registerRoutes({
+  home: renderHomeGrid,
+  inventory: renderComingSoon('قسم المحتويات', 'سيتم تفعيله في المرحلة الثانية (الأقسام، ضغط الصور، الاستيراد من إكسيل، التصنيف الذكي).', 'المرحلة 2'),
+  bookings: renderComingSoon('قسم الحجوزات', 'سيتم تفعيله في المرحلة الثالثة (لينك كنيستنا والكنائس التانية، الجدول الأسبوعي، الاستلام والتسليم).', 'المرحلة 3'),
+  tracking: renderComingSoon('متابعة الخدام', 'سيتم تفعيله في المرحلة الرابعة مع تقارير Excel و PDF والربط بالمسابقة.', 'المرحلة 4'),
+  quiz: renderComingSoon('قسم المسابقة', 'سيتم تفعيله في المرحلة الرابعة مع التصحيح التلقائي واليدوي.', 'المرحلة 4'),
+  treasury: renderComingSoon('الصندوق (الماليات)', 'سيتم إضافة تفاصيل الصندوق والحسابات المالية قريباً وربطها بالحجوزات.', 'قريباً'),
+  settings: renderSettingsView,
+  'super-admin': renderSuperAdminView
+});
+
+// ===================== 6. تبديل الواجهات حسب حالة المستخدم =====================
+function showOnly(id) {
+  ['auth-view', 'status-view', 'app-shell'].forEach((s) => {
+    document.getElementById(s).classList.toggle('hidden', s !== id);
+  });
+}
+
+function showStatusScreen(iconName, title, desc) {
+  showOnly('status-view');
+  document.getElementById('status-icon').innerHTML = `<i data-lucide="${iconName}" class="w-8 h-8"></i>`;
+  document.getElementById('status-title').textContent = title;
+  document.getElementById('status-desc').textContent = desc;
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function syncUI() {
+  const splash = document.getElementById('splash-screen');
+  splash.classList.add('opacity-0', 'pointer-events-none');
+  setTimeout(() => splash.classList.add('hidden'), 500);
+
+  if (!APP_STATE.user) {
+    if (unsubPendingBadge) { unsubPendingBadge(); unsubPendingBadge = null; }
+    showOnly('auth-view');
+    if (window.lucide) window.lucide.createIcons();
+    return;
+  }
+
+  const p = APP_STATE.profile;
+  if (!p) {
+    showStatusScreen('clock', 'جاري تجهيز الحساب', 'لم تكتمل بيانات حسابك بعد، جرّب التحديث أو تواصل مع المسؤول.');
+    return;
+  }
+
+  if (APP_STATE.systemConfig.maintenanceMode && !isSuperAdmin()) {
+    showStatusScreen('wrench', 'التطبيق في وضع الصيانة', 'يجري حالياً تحديث مركز أم النور، برجاء المحاولة مرة أخرى بعد قليل.');
+    return;
+  }
+
+  if (p.status === 'pending') {
+    showStatusScreen('hourglass', 'حسابك قيد المراجعة', 'تم استلام طلب تسجيلك بنجاح، يرجى انتظار موافقة مسؤول المركز لتفعيل الحساب.');
+    return;
+  }
+
+  if (p.status !== 'active') {
+    showStatusScreen('ban', 'الحساب موقوف', 'تم إيقاف هذا الحساب مؤقتاً، يرجى التواصل مع مسؤول المركز.');
+    return;
+  }
+
+  // دخول ناجح للتطبيق
+  showOnly('app-shell');
+  document.getElementById('header-user-info').textContent = p.name;
+
+  // عداد لحظي للطلبات المعلقة على كارت الإعدادات
+  if (hasPerm('users', 'approve') && !unsubPendingBadge) {
+    const pq = query(collection(db, 'users'), where('status', '==', 'pending'));
+    unsubPendingBadge = onSnapshot(pq, (snap) => {
+      APP_STATE.pendingUsersCount = snap.size;
+      if ((window.location.hash || '#home') === '#home') renderRoute('home');
+    });
+  }
+
+  const currentHash = (window.location.hash || '#home').replace('#', '');
+  renderRoute(currentHash || 'home');
+}
+
+initRouter();
+initSystemConfigListener(() => {
+  if (APP_STATE.user) syncUI();
+});
+initAuthListener(syncUI);

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0B2A5B" />
+  <title>مركز أم النور</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="apple-touch-icon" href="assets/logo.png" />
+
+  <!-- خط عربي واضح وأنيق -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS + أيقونات Lucide -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body class="bg-[#F4F7FC] text-[#0B2A5B] min-h-screen antialiased selection:bg-[#C5D7F5]">
+
+  <!-- شاشة التحميل باللوجو (Splash Screen) -->
+  <div id="splash-screen" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-gradient-to-b from-[#0B2A5B] via-[#133B7C] to-[#0B2A5B] text-white transition-opacity duration-500">
+    <div class="logo-oval-frame w-36 h-44 mb-5 shadow-2xl animate-pulse-slow">
+      <img src="assets/logo.png" alt="مركز أم النور" class="w-full h-full object-cover" />
+    </div>
+    <h1 class="text-2xl font-extrabold tracking-wide mb-1">مركز أم النور</h1>
+    <p class="text-[#C5D7F5] text-sm mb-6">لوسائل الإيضاح والخدمة</p>
+    <div class="w-8 h-8 border-4 border-[#C5D7F5]/30 border-t-white rounded-full animate-spin"></div>
+  </div>
+
+  <!-- شريط تنبيه ضعف/انقطاع الإنترنت لحماية البيانات -->
+  <div id="offline-banner" class="hidden fixed top-0 inset-x-0 z-50 bg-red-600 text-white text-center text-xs sm:text-sm font-bold py-2 px-4 shadow-md flex items-center justify-center gap-2">
+    <i data-lucide="wifi-off" class="w-4 h-4"></i>
+    <span>لا يوجد اتصال بالإنترنت — تم إيقاف الحفظ مؤقتاً لحماية بياناتك ولن يتم مسح أي شيء.</span>
+  </div>
+
+  <!-- شاشة التحديث اللحظي -->
+  <div id="update-toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-[#0B2A5B] text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-[#C5D7F5]/40">
+    <span class="text-sm font-bold">يتوفر تحديث جديد للتطبيق!</span>
+    <button id="btn-reload-app" class="bg-[#C5D7F5] text-[#0B2A5B] text-xs font-extrabold px-3 py-1.5 rounded-xl hover:bg-white transition">
+      تحديث الآن
+    </button>
+  </div>
+
+  <!-- حاوية الإشعارات السريعة (Toast) -->
+  <div id="toast-container" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-[92%] max-w-md pointer-events-none"></div>
+
+  <!-- ===================== 1. شاشة تسجيل الدخول وإنشاء الحساب ===================== -->
+  <section id="auth-view" class="hidden min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-[#0B2A5B] via-[#174082] to-[#0B2A5B]">
+    <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#C5D7F5]/40">
+      <div class="bg-gradient-to-b from-[#EBF3FF] to-white pt-7 pb-4 px-6 text-center">
+        <div class="logo-oval-frame w-24 h-28 mx-auto mb-3 shadow-lg border-2 border-[#0B2A5B]/20">
+          <img src="assets/logo.png" alt="مركز أم النور" class="w-full h-full object-cover" />
+        </div>
+        <h2 class="text-2xl font-black text-[#0B2A5B]">مركز أم النور</h2>
+        <p class="text-xs text-slate-500 mt-1">بوابة خدام ومسؤولي المركز</p>
+      </div>
+
+      <!-- تبويبات الدخول / إنشاء حساب -->
+      <div class="px-6">
+        <div class="grid grid-cols-2 bg-slate-100 p-1 rounded-2xl mb-5">
+          <button id="tab-login" class="py-2.5 text-sm font-bold rounded-xl bg-[#0B2A5B] text-white shadow transition">
+            تسجيل الدخول
+          </button>
+          <button id="tab-register" class="py-2.5 text-sm font-bold rounded-xl text-slate-600 hover:text-[#0B2A5B] transition">
+            حساب خادم جديد
+          </button>
+        </div>
+
+        <!-- نموذج تسجيل الدخول -->
+        <form id="login-form" class="space-y-4 pb-7">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1.5">رقم الموبايل أو البريد الإلكتروني</label>
+            <input id="login-identifier" type="text" required autocomplete="username"
+              placeholder="مثال: 01234567890"
+              class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-[#2563EB] focus:ring-2 focus:ring-[#C5D7F5] outline-none text-sm font-semibold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1.5">كلمة المرور</label>
+            <input id="login-password" type="password" required autocomplete="current-password"
+              placeholder="••••••••"
+              class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-[#2563EB] focus:ring-2 focus:ring-[#C5D7F5] outline-none text-sm" />
+          </div>
+          <p class="text-[11px] text-slate-500 flex items-center gap-1.5">
+            <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600"></i>
+            سيتم حفظ تسجيل دخولك تلقائياً على هذا الجهاز.
+          </p>
+          <button type="submit" id="btn-login-submit"
+            class="w-full py-3.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white font-extrabold text-sm shadow-lg shadow-[#0B2A5B]/25 transition active:scale-[0.98]">
+            دخول للتطبيق
+          </button>
+        </form>
+
+        <!-- نموذج إنشاء حساب جديد -->
+        <form id="register-form" class="hidden space-y-3.5 pb-7">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">كتابة الاسم ثلاثي باللغة العربية</label>
+            <input id="reg-name" type="text" required placeholder="مثال: مينا جرجس عياد"
+              class="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-semibold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">رقم الموبايل (سيُستخدم للدخول)</label>
+            <input id="reg-phone" type="tel" required placeholder="01xxxxxxxxx"
+              class="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-semibold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">كلمة المرور (6 أحرف أو أرقام على الأقل)</label>
+            <input id="reg-password" type="password" required minlength="6" placeholder="••••••••"
+              class="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm" />
+          </div>
+          <div class="bg-[#EBF3FF] border border-[#C5D7F5] rounded-xl p-3 text-xs text-[#0B2A5B] leading-relaxed">
+            سيظل حسابك <strong>قيد المراجعة</strong> لحين موافقة مسؤول المركز وتحديد صلاحياتك.
+          </div>
+          <button type="submit" id="btn-reg-submit"
+            class="w-full py-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-extrabold text-sm shadow-lg transition active:scale-[0.98]">
+            إرسال طلب إنشاء الحساب
+          </button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 2. شاشة الحساب المعلق / الموقوف / الصيانة ===================== -->
+  <section id="status-view" class="hidden min-h-screen flex items-center justify-center p-4 bg-[#F4F7FC]">
+    <div class="w-full max-w-md bg-white rounded-3xl shadow-xl p-7 text-center border border-[#C5D7F5]">
+      <div id="status-icon" class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#EBF3FF] text-[#0B2A5B] flex items-center justify-center"></div>
+      <h2 id="status-title" class="text-xl font-black text-[#0B2A5B] mb-2"></h2>
+      <p id="status-desc" class="text-sm text-slate-600 leading-relaxed mb-6"></p>
+      <div class="flex gap-3 justify-center">
+        <button id="btn-status-refresh" class="px-5 py-2.5 rounded-xl bg-[#0B2A5B] text-white text-sm font-bold hover:bg-[#133B7C] transition">
+          تحديث الحالة
+        </button>
+        <button id="btn-status-logout" class="px-5 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-sm font-bold hover:bg-slate-200 transition">
+          تسجيل خروج
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 3. هيكل التطبيق الرئيسي ===================== -->
+  <div id="app-shell" class="hidden min-h-screen flex flex-col">
+    <!-- الهيدر العلوي -->
+    <header class="sticky top-0 z-30 bg-[#0B2A5B] text-white shadow-lg">
+      <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <!-- زرار الرجوع (يظهر تلقائياً في الصفحات الداخلية) -->
+          <button id="btn-header-back" class="hidden p-2 rounded-xl bg-white/10 hover:bg-white/20 transition shrink-0" title="رجوع">
+            <i data-lucide="arrow-right" class="w-5 h-5"></i>
+          </button>
+          <div class="logo-oval-frame w-10 h-12 shrink-0 border border-[#C5D7F5]/60 cursor-pointer" id="header-logo-home">
+            <img src="assets/logo.png" alt="مركز أم النور" class="w-full h-full object-cover" />
+          </div>
+          <div class="min-w-0">
+            <h1 class="text-base sm:text-lg font-black leading-tight truncate">مركز أم النور</h1>
+            <p id="header-user-info" class="text-[11px] text-[#C5D7F5] truncate"></p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <!-- زرار التثبيت كـ PWA (يظهر فقط لو التطبيق مش متثبت) -->
+          <button id="btn-install-pwa" class="hidden items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C5D7F5] text-[#0B2A5B] text-xs font-extrabold hover:bg-white transition">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">تثبيت التطبيق</span>
+          </button>
+          <button id="btn-logout" class="p-2 rounded-xl bg-white/10 hover:bg-red-500/80 transition" title="تسجيل خروج">
+            <i data-lucide="log-out" class="w-5 h-5"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- شريط المسار (Breadcrumbs) -->
+      <nav id="breadcrumbs-bar" class="hidden bg-[#133B7C]/90 border-t border-white/10">
+        <div id="breadcrumbs-list" class="max-w-6xl mx-auto px-4 py-2 flex items-center gap-1.5 text-xs text-[#C5D7F5] overflow-x-auto whitespace-nowrap"></div>
+      </nav>
+    </header>
+
+    <!-- المحتوى المتغير -->
+    <main id="main-content" class="flex-1 max-w-6xl w-full mx-auto px-4 py-6"></main>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

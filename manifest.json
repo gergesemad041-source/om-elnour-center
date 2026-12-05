@@ -1,0 +1,26 @@
+{
+  "name": "مركز أم النور - وسائل الإيضاح",
+  "short_name": "مركز أم النور",
+  "description": "نظام إدارة وسائل الإيضاح والحجوزات ومتابعة الخدام",
+  "start_url": "/index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B2A5B",
+  "theme_color": "#0B2A5B",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    {
+      "src": "assets/logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

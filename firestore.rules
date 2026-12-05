@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && request.auth.token.email == 'gergesemad041@gmail.com';
+    }
+
+    function myDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveManager() {
+      return isSignedIn()
+        && myDoc().status == 'active'
+        && myDoc().role == 'manager';
+    }
+
+    // إعدادات النظام العليا: القراءة لأي مستخدم مسجل، والكتابة للسوبر أدمن فقط
+    match /system/config {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    // حسابات المستخدمين
+    match /users/{uid} {
+      // المستخدم يقرأ ملفه، السوبر أدمن يقرأ الكل، والمسؤول يقرأ الخدام فقط (ولا يرى السوبر أدمن)
+      allow read: if isSuperAdmin()
+        || (isSignedIn() && request.auth.uid == uid)
+        || (isActiveManager() && resource.data.role == 'servant');
+
+      // إنشاء حساب جديد: إجباري يكون خادم + معلق
+      allow create: if isSuperAdmin()
+        || (isSignedIn()
+            && request.auth.uid == uid
+            && request.resource.data.role == 'servant'
+            && request.resource.data.status == 'pending'
+            && request.resource.data.hiddenFromLists == false);
+
+      // التعديل: السوبر أدمن يعدل الكل، والمسؤول يعدل الخدام فقط بدون ترقيتهم لمسؤول أو أدمن
+      allow update: if isSuperAdmin()
+        || (isActiveManager()
+            && resource.data.role == 'servant'
+            && request.resource.data.role == 'servant'
+            && request.resource.data.hiddenFromLists == false);
+
+      allow delete: if isSuperAdmin();
+    }
+  }
+}

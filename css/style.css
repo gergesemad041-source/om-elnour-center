@@ -1,0 +1,135 @@
+:root {
+  --navy: #0B2A5B;
+  --navy-light: #154085;
+  --sky: #C5D7F5;
+  --sky-soft: #EBF3FF;
+  --accent: #2563EB;
+}
+
+body {
+  font-family: 'Cairo', sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* عرض اللوجو المفرغ داخل إطار بيضاوي ناعم */
+.logo-oval-frame {
+  border-radius: 50% / 50%;
+  overflow: hidden;
+  background-color: var(--sky);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.logo-oval-frame img {
+  transform: scale(1.04);
+}
+
+/* كروت الشبكة المربعية */
+.menu-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: #ffffff;
+  border-radius: 1.5rem;
+  padding: 1.4rem 1rem;
+  min-height: 155px;
+  border: 1.5px solid #e2ecfb;
+  box-shadow: 0 8px 24px -8px rgba(11, 42, 91, 0.1);
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.menu-tile::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  height: 5px;
+  background: var(--tile-accent, var(--accent));
+}
+
+.menu-tile:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 16px 32px -10px rgba(11, 42, 91, 0.18);
+  border-color: var(--tile-accent, var(--sky));
+}
+
+.menu-tile:active {
+  transform: scale(0.97);
+}
+
+.menu-tile-icon {
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 1.15rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 0.75rem;
+  background: var(--tile-bg, var(--sky-soft));
+  color: var(--tile-accent, var(--navy));
+}
+
+/* مفتاح التشغيل (Toggle Switch) */
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: absolute;
+  cursor: pointer;
+  inset: 0;
+  background-color: #cbd5e1;
+  transition: 0.25s;
+  border-radius: 9999px;
+}
+
+.toggle-slider::before {
+  position: absolute;
+  content: "";
+  height: 18px;
+  width: 18px;
+  right: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: 0.25s;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.toggle-switch input:checked + .toggle-slider {
+  background-color: #2563EB;
+}
+
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translateX(-20px);
+}
+
+.toggle-switch input:disabled + .toggle-slider {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@keyframes pulse-slow {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.03); }
+}
+
+.animate-pulse-slow {
+  animation: pulse-slow 2.2s ease-in-out infinite;
+}
