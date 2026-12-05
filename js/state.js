@@ -16,6 +16,7 @@ export const APP_STATE = {
   },
   pendingUsersCount: 0,
   pendingBookingsCount: 0,
+  pendingGradingCount: 0,
   isOnline: navigator.onLine
 };
 
@@ -255,4 +256,78 @@ export function formatBytes(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+// طباعة / تنزيل تقرير PDF عربي منسق بلوجو مركز أم النور بدون أي تكسير للحروف العربية
+export function openArabicPrintReport({ title, subtitle = '', kpis = [], headers = [], rows = [], footerNote = '' }) {
+  const win = window.open('', '_blank', 'width=1024,height=780');
+  if (!win) {
+    showToast('المتصفح منع فتح نافذة الطباعة — اسمح بالنوافذ المنبثقة (Pop-ups) وجرّب تاني.', 'warning');
+    return;
+  }
+  const todayStr = new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' });
+  const logoUrl = `${window.location.origin}/assets/logo.png`;
+
+  win.document.write(`<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(title)} — مركز أم النور</title>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Cairo', sans-serif; color: #0B2A5B; margin: 0; padding: 24px; background: #fff; }
+    .header { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #0B2A5B; padding-bottom: 14px; margin-bottom: 18px; }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand img { width: 58px; height: 68px; object-fit: cover; border-radius: 50%; border: 2px solid #C5D7F5; background: #C5D7F5; }
+    .brand h1 { margin: 0; font-size: 22px; font-weight: 900; }
+    .brand p { margin: 2px 0 0; font-size: 12px; color: #475569; }
+    .meta { text-align: left; font-size: 12px; color: #475569; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 18px; }
+    .kpi { background: #EBF3FF; border: 1px solid #C5D7F5; border-radius: 12px; padding: 10px 14px; }
+    .kpi span { display: block; font-size: 11px; color: #475569; font-weight: 700; }
+    .kpi strong { font-size: 18px; font-weight: 900; color: #0B2A5B; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th { background: #0B2A5B; color: #fff; padding: 9px 8px; text-align: right; font-weight: 800; border: 1px solid #0B2A5B; }
+    td { padding: 7px 8px; border: 1px solid #cbd5e1; color: #1e293b; font-weight: 600; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .footer { margin-top: 20px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; }
+    .actions { margin-bottom: 16px; display: flex; gap: 8px; }
+    .btn { background: #0B2A5B; color: #fff; border: none; padding: 10px 18px; border-radius: 10px; font-family: 'Cairo', sans-serif; font-weight: 800; cursor: pointer; font-size: 13px; }
+    .btn-sec { background: #e2e8f0; color: #0B2A5B; }
+    @media print { .no-print { display: none !important; } body { padding: 10px; } }
+  </style>
+</head>
+<body>
+  <div class="actions no-print">
+    <button class="btn" onclick="window.print()">طباعة / حفظ بصيغة PDF</button>
+    <button class="btn btn-sec" onclick="window.close()">إغلاق</button>
+  </div>
+  <div class="header">
+    <div class="brand">
+      <img src="${logoUrl}" alt="مركز أم النور" />
+      <div>
+        <h1>${escapeHtml(title)}</h1>
+        ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ''}
+      </div>
+    </div>
+    <div class="meta">
+      <div><strong>مركز أم النور</strong></div>
+      <div>تاريخ التقرير: ${todayStr}</div>
+    </div>
+  </div>
+  ${kpis.length ? `<div class="kpis">${kpis.map((k) => `<div class="kpi"><span>${escapeHtml(k.label)}</span><strong>${escapeHtml(k.value)}</strong></div>`).join('')}</div>` : ''}
+  <table>
+    <thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+    <tbody>
+      ${rows.map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('')}
+    </tbody>
+  </table>
+  <div class="footer">
+    <span>${escapeHtml(footerNote || 'تم إصدار هذا التقرير من نظام مركز أم النور')}</span>
+    <span>إجمالي السجلات: ${rows.length}</span>
+  </div>
+</body>
+</html>`);
+  win.document.close();
 }

@@ -424,7 +424,7 @@ function buildQuickWhatsAppButton(b) {
   if (isOverdueBooking(b)) {
     msg = `سلام ونعمة أ/ ${b.requesterName}، تذكير لطيف من مركز أم النور بخصوص حجز كود (${b.code})، كان موعد الإرجاع يوم ${b.returnDate}${rTime}. برجاء التنسيق لتسليم الأدوات في أقرب وقت.`;
   } else if (b.status === 'approved') {
-    msg = `سلام ونعمة أ/ ${b.requesterName}، تم قبول وتأكيد حجزك في مركز أم النور بكود (${b.code}).\nموعد الاستلام: ${b.pickupDate}${pTime}\nموعد الإرجاع: ${b.returnDate}${rTime}\nمواعيد المركز: ${formatScheduleSummary(BK_STATE.rules)}`;
+    msg = `سلام ونعمة أ/ ${b.requesterName}، تم قبول وتأكيد حجزك في مركز أم النور بكود (${b.code}).\nموعد الاستلام: ${b.pickupDate}${pTime}\nموعد الإرجاع: ${b.returnDate}${rTime}\nمواعيد المركز: ${formatScheduleSummary(BK_STATE.rules, b.type || "internal")}`;
   } else if (b.status === 'rejected') {
     msg = `سلام ونعمة أ/ ${b.requesterName}، نعتذر عن عدم إمكانية تنفيذ طلب الحجز كود (${b.code}) في الوقت الحالي.${b.adminNote ? ' السبب: ' + b.adminNote : ''}`;
   } else {
@@ -1177,143 +1177,172 @@ function renderReportsTab(body) {
   body.querySelector('#rep-export-btn').onclick = () => exportBookingsExcel(inRange);
 }
 
-// ===================== نافذة إعدادات أيام وساعات العمل + شروط منفصلة لكنيستنا والكنائس التانية =====================
+// ===================== نافذة إعدادات ومواعيد وشروط منفصلة لكنيستنا والكنائس التانية =====================
+function renderDayScheduleList(prefix, scheduleObj) {
+  return WEEKDAYS_ORDER.map((w) => {
+    const cfg = scheduleObj[w.day];
+    return `
+      <div data-day-row="${prefix}-${w.day}" class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-2xl border ${cfg.open ? 'border-[#2563EB]/40 bg-[#EBF3FF]/35' : 'border-slate-200 bg-slate-50/70'}">
+        <label class="flex items-center gap-2.5 cursor-pointer min-w-[130px]">
+          <span class="toggle-switch">
+            <input type="checkbox" data-day-open="${prefix}-${w.day}" data-prefix="${prefix}" data-dow="${w.day}" ${cfg.open ? 'checked' : ''} />
+            <span class="toggle-slider"></span>
+          </span>
+          <span class="text-xs sm:text-sm font-black text-[#0B2A5B]">${w.name}</span>
+          <span data-day-badge="${prefix}-${w.day}" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full ${cfg.open ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'}">
+            ${cfg.open ? 'مفتوح' : 'مغلق'}
+          </span>
+        </label>
+
+        <div class="flex items-center gap-2 text-xs font-bold ${cfg.open ? '' : 'opacity-40 pointer-events-none'}" data-day-times="${prefix}-${w.day}">
+          <span class="text-slate-500">من</span>
+          <input type="time" data-day-from="${prefix}-${w.day}" value="${cfg.from}" class="px-2 py-1.5 rounded-xl border border-slate-300 bg-white font-black text-[#0B2A5B]" />
+          <span class="text-slate-500">حتى</span>
+          <input type="time" data-day-to="${prefix}-${w.day}" value="${cfg.to}" class="px-2 py-1.5 rounded-xl border border-slate-300 bg-white font-black text-[#0B2A5B]" />
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 function openBookingRulesModal() {
   const r = mergeBookingRules(BK_STATE.rules);
-  let activeSubTab = 'schedule'; // schedule | internal | external
-
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
   modal.innerHTML = `
     <div class="bg-white rounded-3xl max-w-3xl w-full max-h-[93vh] flex flex-col overflow-hidden shadow-2xl border border-[#C5D7F5]">
       <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
         <div>
-          <h3 class="font-black text-base">إعدادات أيام العمل والشروط وبوابات الحجز</h3>
-          <p class="text-[11px] text-[#C5D7F5]">حدد الأيام والساعات المفتوحة، واضبط شروط كنيستنا والكنائس التانية كل واحدة لوحدها</p>
+          <h3 class="font-black text-base">إعدادات المواعيد والشروط (منفصلة لكل بوابة)</h3>
+          <p class="text-[11px] text-[#C5D7F5]">حدد أيام وساعات وشروط كنيستنا لوحدها، والكنائس التانية لوحدها عشان الأوردرات متتلغبطش</p>
         </div>
         <button type="button" class="br-close p-1 rounded-lg hover:bg-white/15">✕</button>
       </div>
 
-      <!-- تبويبات واضحة داخل الإعدادات -->
       <div class="px-5 pt-3 bg-slate-50 border-b border-slate-200">
-        <div class="grid grid-cols-3 gap-2 pb-3">
-          <button type="button" data-br-tab="schedule" class="py-2 rounded-xl text-xs font-black bg-[#0B2A5B] text-white shadow">1. أيام وساعات العمل</button>
-          <button type="button" data-br-tab="internal" class="py-2 rounded-xl text-xs font-black bg-white border border-slate-200 text-slate-700">2. شروط كنيستنا</button>
-          <button type="button" data-br-tab="external" class="py-2 rounded-xl text-xs font-black bg-white border border-slate-200 text-slate-700">3. شروط الكنائس التانية</button>
+        <div class="grid grid-cols-2 gap-2 pb-3">
+          <button type="button" data-br-tab="internal" class="py-2.5 rounded-xl text-xs sm:text-sm font-black bg-[#0B2A5B] text-white shadow">1. مواعيد وشروط كنيستنا (داخلي)</button>
+          <button type="button" data-br-tab="external" class="py-2.5 rounded-xl text-xs sm:text-sm font-black bg-white border border-slate-200 text-slate-700">2. مواعيد وشروط الكنائس التانية (خارجي)</button>
         </div>
       </div>
 
       <form id="br-form" class="p-5 overflow-y-auto space-y-5 flex-1">
-        <!-- القسم 1: أيام وساعات العمل (إجباري اختيار يوم على الأقل) -->
-        <div data-br-panel="schedule" class="space-y-4">
-          <div class="bg-[#EBF3FF] border border-[#C5D7F5] rounded-2xl p-3.5 text-xs text-[#0B2A5B] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <p class="font-black">اختر الأيام التي يكون فيها المركز مفتوحاً (إجباري يوم واحد على الأقل)</p>
-              <p class="text-slate-600 mt-0.5">أي يوم غير مفعّل هنا سيتم <strong>قفله تلقائياً</strong> في تقويم الحجز ولن يستطيع أحد اختياره.</p>
-            </div>
-            <button type="button" id="br-apply-all-hours" class="px-3 py-1.5 rounded-xl bg-white border border-[#0B2A5B]/20 text-[#0B2A5B] text-[11px] font-extrabold hover:bg-[#0B2A5B] hover:text-white transition shrink-0">
-              توحيد التوقيت لكل الأيام المفتوحة
-            </button>
-          </div>
-
-          <div class="space-y-2">
-            ${WEEKDAYS_ORDER.map((w) => {
-              const cfg = r.weeklySchedule[w.day];
-              return `
-                <div data-day-row="${w.day}" class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl border ${cfg.open ? 'border-[#2563EB]/40 bg-[#EBF3FF]/35' : 'border-slate-200 bg-slate-50/70'}">
-                  <label class="flex items-center gap-3 cursor-pointer min-w-[130px]">
-                    <span class="toggle-switch">
-                      <input type="checkbox" data-day-open="${w.day}" ${cfg.open ? 'checked' : ''} />
-                      <span class="toggle-slider"></span>
-                    </span>
-                    <span class="text-sm font-black text-[#0B2A5B]">${w.name}</span>
-                    <span data-day-badge="${w.day}" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full ${cfg.open ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'}">
-                      ${cfg.open ? 'مفتوح' : 'مغلق'}
-                    </span>
-                  </label>
-
-                  <div class="flex items-center gap-2 text-xs font-bold ${cfg.open ? '' : 'opacity-40 pointer-events-none'}" data-day-times="${w.day}">
-                    <span class="text-slate-500">من</span>
-                    <input type="time" data-day-from="${w.day}" value="${cfg.from}" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-black text-[#0B2A5B]" />
-                    <span class="text-slate-500">حتى</span>
-                    <input type="time" data-day-to="${w.day}" value="${cfg.to}" class="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-black text-[#0B2A5B]" />
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">فاصل اختيار الساعة</label>
-              <select id="br-step" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#0B2A5B]">
-                <option value="30" ${r.timeStepMinutes === 30 ? 'selected' : ''}>كل نصف ساعة (مثال: 5:00، 5:30)</option>
-                <option value="60" ${r.timeStepMinutes === 60 ? 'selected' : ''}>كل ساعة كاملة (مثال: 5:00، 6:00)</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">رقم واتساب المركز (اختياري)</label>
-              <input id="br-wa" type="tel" value="${escapeHtml(r.whatsappNumber || '')}" placeholder="01xxxxxxxxx"
-                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-bold" />
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">حد أقصى لأيام الحجز (0 = مفتوح)</label>
-              <input id="br-max-days" type="number" min="0" max="90" value="${r.maxBookingDays || 0}"
-                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-black" />
-            </div>
-          </div>
-
+        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة إضافية لمواعيد العمل (اختياري)</label>
-            <input id="br-hours-note" type="text" value="${escapeHtml(r.workingHoursNote || '')}" placeholder="مثال: أو بالتنسيق المسبق مع مسؤول المركز"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold" />
+            <p class="text-xs font-black text-[#0B2A5B]">رقم واتساب المركز للتواصل (اختياري)</p>
+            <p class="text-[11px] text-slate-500">لو سبته فاضي مش هيظهر زرار إرسال الكود على واتساب للخادم.</p>
           </div>
+          <input id="br-wa" type="tel" value="${escapeHtml(r.whatsappNumber || '')}" placeholder="01xxxxxxxxx"
+            class="sm:w-52 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold" />
         </div>
 
-        <!-- القسم 2: إعدادات وشروط كنيستنا (اللينك الداخلي) -->
-        <div data-br-panel="internal" class="hidden space-y-4">
+        <div data-br-panel="internal" class="space-y-4">
           <label class="flex items-center justify-between bg-[#EBF3FF]/60 px-4 py-3 rounded-2xl border border-[#C5D7F5] cursor-pointer">
             <div>
               <span class="text-xs font-black text-[#0B2A5B] block">إيقاف لينك حجز كنيستنا مؤقتاً</span>
-              <span class="text-[11px] text-slate-500">عند التفعيل لن يتمكن أحد من إرسال حجوزات داخلية حتى تعيد فتحه.</span>
+              <span class="text-[11px] text-slate-500">يغلق الحجز الداخلي فقط مع استمرار الخارجي.</span>
             </div>
             <span class="toggle-switch"><input id="br-pause-in" type="checkbox" ${r.pauseInternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
           </label>
 
+          <div class="space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs font-black text-[#0B2A5B]">أيام وساعات الاستلام والإرجاع لـ (كنيستنا)</p>
+              <button type="button" data-unify="in" class="px-3 py-1.5 rounded-xl bg-[#EBF3FF] text-[#0B2A5B] text-[11px] font-extrabold hover:bg-[#0B2A5B] hover:text-white transition">
+                توحيد التوقيت للأيام المفتوحة
+              </button>
+            </div>
+            <div class="space-y-2">${renderDayScheduleList('in', r.scheduleInternal)}</div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">فاصل الساعة (كنيستنا)</label>
+              <select id="br-step-in" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#0B2A5B]">
+                <option value="30" ${r.timeStepInternal === 30 ? 'selected' : ''}>كل نصف ساعة</option>
+                <option value="60" ${r.timeStepInternal === 60 ? 'selected' : ''}>كل ساعة كاملة</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">حد أقصى للأيام (0 = مفتوح)</label>
+              <input id="br-max-in" type="number" min="0" max="90" value="${r.maxBookingDaysInternal || 0}"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة مواعيد كنيستنا</label>
+              <input id="br-hnote-in" type="text" value="${escapeHtml(r.workingHoursNoteInternal || '')}" placeholder="اختياري"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+            </div>
+          </div>
+
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية (في لينك كنيستنا فقط)</label>
-            <textarea id="br-notice-in" rows="2" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.noticeInternal || '')}</textarea>
+            <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية (لينك كنيستنا)</label>
+            <textarea id="br-notice-in" rows="2" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm">${escapeHtml(r.noticeInternal || '')}</textarea>
           </div>
 
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">شروط وتعليمات حجز كنيستنا (كل شرط في سطر)</label>
-            <textarea id="br-terms-in" rows="5" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.termsInternal || '')}</textarea>
+            <textarea id="br-terms-in" rows="4" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm">${escapeHtml(r.termsInternal || '')}</textarea>
           </div>
 
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">قائمة الخدمات والأسر (تظهر في لينك كنيستنا — كل خدمة في سطر)</label>
-            <textarea id="br-services" rows="5" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml((r.internalServices || []).join('\n'))}</textarea>
+            <label class="block text-xs font-bold text-slate-700 mb-1">قائمة الخدمات والأسر (كل خدمة في سطر)</label>
+            <textarea id="br-services" rows="4" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm">${escapeHtml((r.internalServices || []).join('\n'))}</textarea>
           </div>
         </div>
 
-        <!-- القسم 3: إعدادات وشروط الكنائس التانية (اللينك الخارجي) -->
         <div data-br-panel="external" class="hidden space-y-4">
           <label class="flex items-center justify-between bg-teal-50 px-4 py-3 rounded-2xl border border-teal-200 cursor-pointer">
             <div>
               <span class="text-xs font-black text-teal-950 block">إيقاف لينك حجز الكنائس التانية مؤقتاً</span>
-              <span class="text-[11px] text-teal-700">عند التفعيل يُغلق الحجز للكنائس الخارجية فقط مع استمرار حجز كنيستنا عادي.</span>
+              <span class="text-[11px] text-teal-700">يغلق الحجز الخارجي فقط مع استمرار حجز كنيستنا عادي.</span>
             </div>
             <span class="toggle-switch"><input id="br-pause-ext" type="checkbox" ${r.pauseExternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
           </label>
 
+          <div class="space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs font-black text-teal-900">أيام وساعات الاستلام والإرجاع لـ (الكنائس التانية)</p>
+              <div class="flex gap-1.5">
+                <button type="button" id="br-copy-in-to-ext" class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[11px] font-extrabold hover:bg-slate-200 transition">
+                  نسخ مواعيد كنيستنا
+                </button>
+                <button type="button" data-unify="ext" class="px-3 py-1.5 rounded-xl bg-teal-100 text-teal-900 text-[11px] font-extrabold hover:bg-teal-700 hover:text-white transition">
+                  توحيد التوقيت للأيام المفتوحة
+                </button>
+              </div>
+            </div>
+            <div class="space-y-2">${renderDayScheduleList('ext', r.scheduleExternal)}</div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">فاصل الساعة (خارجي)</label>
+              <select id="br-step-ext" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-teal-900">
+                <option value="30" ${r.timeStepExternal === 30 ? 'selected' : ''}>كل نصف ساعة</option>
+                <option value="60" ${r.timeStepExternal === 60 ? 'selected' : ''}>كل ساعة كاملة</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">حد أقصى للأيام (0 = مفتوح)</label>
+              <input id="br-max-ext" type="number" min="0" max="90" value="${r.maxBookingDaysExternal || 0}"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة مواعيد الكنائس التانية</label>
+              <input id="br-hnote-ext" type="text" value="${escapeHtml(r.workingHoursNoteExternal || '')}" placeholder="اختياري"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+            </div>
+          </div>
+
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية (في لينك الكنائس التانية فقط)</label>
-            <textarea id="br-notice-ext" rows="2" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.noticeExternal || '')}</textarea>
+            <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية (لينك الكنائس التانية)</label>
+            <textarea id="br-notice-ext" rows="2" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm">${escapeHtml(r.noticeExternal || '')}</textarea>
           </div>
 
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">شروط وتعليمات حجز الكنائس التانية (كل شرط في سطر)</label>
-            <textarea id="br-terms-ext" rows="6" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.termsExternal || '')}</textarea>
+            <textarea id="br-terms-ext" rows="5" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm">${escapeHtml(r.termsExternal || '')}</textarea>
           </div>
         </div>
       </form>
@@ -1327,12 +1356,14 @@ function openBookingRulesModal() {
   document.body.appendChild(modal);
   modal.querySelectorAll('.br-close').forEach((x) => (x.onclick = () => modal.remove()));
 
-  // التبديل بين التبويبات الـ 3 داخل نافذة الإعدادات
   const switchTab = (tab) => {
-    activeSubTab = tab;
     modal.querySelectorAll('[data-br-tab]').forEach((b) => {
       const active = b.dataset.brTab === tab;
-      b.className = `py-2 rounded-xl text-xs font-black transition ${active ? 'bg-[#0B2A5B] text-white shadow' : 'bg-white border border-slate-200 text-slate-700 hover:border-[#2563EB]'}`;
+      b.className = `py-2.5 rounded-xl text-xs sm:text-sm font-black transition ${
+        active
+          ? (tab === 'external' ? 'bg-teal-700 text-white shadow' : 'bg-[#0B2A5B] text-white shadow')
+          : 'bg-white border border-slate-200 text-slate-700 hover:border-[#2563EB]'
+      }`;
     });
     modal.querySelectorAll('[data-br-panel]').forEach((p) => {
       p.classList.toggle('hidden', p.dataset.brPanel !== tab);
@@ -1340,67 +1371,87 @@ function openBookingRulesModal() {
   };
   modal.querySelectorAll('[data-br-tab]').forEach((b) => { b.onclick = () => switchTab(b.dataset.brTab); });
 
-  // تحديث شكل الصف عند فتح/إغلاق أي يوم
+  const syncDayRowVisual = (prefix, d) => {
+    const chk = modal.querySelector(`[data-day-open="${prefix}-${d}"]`);
+    const row = modal.querySelector(`[data-day-row="${prefix}-${d}"]`);
+    const badge = modal.querySelector(`[data-day-badge="${prefix}-${d}"]`);
+    const times = modal.querySelector(`[data-day-times="${prefix}-${d}"]`);
+    const open = chk.checked;
+    row.className = `flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-2xl border ${open ? 'border-[#2563EB]/40 bg-[#EBF3FF]/35' : 'border-slate-200 bg-slate-50/70'}`;
+    badge.className = `text-[10px] font-extrabold px-2 py-0.5 rounded-full ${open ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'}`;
+    badge.textContent = open ? 'مفتوح' : 'مغلق';
+    times.classList.toggle('opacity-40', !open);
+    times.classList.toggle('pointer-events-none', !open);
+  };
+
   modal.querySelectorAll('[data-day-open]').forEach((chk) => {
-    chk.onchange = () => {
-      const d = chk.dataset.dayOpen;
-      const row = modal.querySelector(`[data-day-row="${d}"]`);
-      const badge = modal.querySelector(`[data-day-badge="${d}"]`);
-      const times = modal.querySelector(`[data-day-times="${d}"]`);
-      const open = chk.checked;
-      row.className = `flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl border ${open ? 'border-[#2563EB]/40 bg-[#EBF3FF]/35' : 'border-slate-200 bg-slate-50/70'}`;
-      badge.className = `text-[10px] font-extrabold px-2 py-0.5 rounded-full ${open ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'}`;
-      badge.textContent = open ? 'مفتوح' : 'مغلق';
-      times.classList.toggle('opacity-40', !open);
-      times.classList.toggle('pointer-events-none', !open);
+    chk.onchange = () => syncDayRowVisual(chk.dataset.prefix, chk.dataset.dow);
+  });
+
+  modal.querySelectorAll('[data-unify]').forEach((btn) => {
+    btn.onclick = () => {
+      const prefix = btn.dataset.unify;
+      const firstOpen = WEEKDAYS_ORDER.find((w) => modal.querySelector(`[data-day-open="${prefix}-${w.day}"]`).checked);
+      if (!firstOpen) { showToast('فعّل يوماً واحداً على الأقل أولاً.', 'warning'); return; }
+      const baseFrom = modal.querySelector(`[data-day-from="${prefix}-${firstOpen.day}"]`).value;
+      const baseTo = modal.querySelector(`[data-day-to="${prefix}-${firstOpen.day}"]`).value;
+      WEEKDAYS_ORDER.forEach((w) => {
+        if (modal.querySelector(`[data-day-open="${prefix}-${w.day}"]`).checked) {
+          modal.querySelector(`[data-day-from="${prefix}-${w.day}"]`).value = baseFrom;
+          modal.querySelector(`[data-day-to="${prefix}-${w.day}"]`).value = baseTo;
+        }
+      });
+      showToast(`تم توحيد التوقيت (${formatArabicTime(baseFrom)} — ${formatArabicTime(baseTo)}).`, 'success');
     };
   });
 
-  // توحيد التوقيت لكل الأيام المفتوحة بناءً على أول يوم مفتوح
-  modal.querySelector('#br-apply-all-hours').onclick = () => {
-    const firstOpen = WEEKDAYS_ORDER.find((w) => modal.querySelector(`[data-day-open="${w.day}"]`).checked);
-    if (!firstOpen) {
-      showToast('فعّل يوماً واحداً على الأقل أولاً.', 'warning');
-      return;
-    }
-    const baseFrom = modal.querySelector(`[data-day-from="${firstOpen.day}"]`).value;
-    const baseTo = modal.querySelector(`[data-day-to="${firstOpen.day}"]`).value;
+  modal.querySelector('#br-copy-in-to-ext').onclick = () => {
     WEEKDAYS_ORDER.forEach((w) => {
-      if (modal.querySelector(`[data-day-open="${w.day}"]`).checked) {
-        modal.querySelector(`[data-day-from="${w.day}"]`).value = baseFrom;
-        modal.querySelector(`[data-day-to="${w.day}"]`).value = baseTo;
-      }
+      modal.querySelector(`[data-day-open="ext-${w.day}"]`).checked = modal.querySelector(`[data-day-open="in-${w.day}"]`).checked;
+      modal.querySelector(`[data-day-from="ext-${w.day}"]`).value = modal.querySelector(`[data-day-from="in-${w.day}"]`).value;
+      modal.querySelector(`[data-day-to="ext-${w.day}"]`).value = modal.querySelector(`[data-day-to="in-${w.day}"]`).value;
+      syncDayRowVisual('ext', w.day);
     });
-    showToast(`تم توحيد التوقيت (${formatArabicTime(baseFrom)} — ${formatArabicTime(baseTo)}) لكل الأيام المفتوحة.`, 'success');
+    modal.querySelector('#br-step-ext').value = modal.querySelector('#br-step-in').value;
+    showToast('تم نسخ أيام وساعات كنيستنا إلى الكنائس التانية.', 'info');
   };
 
-  // الحفظ والتحقق الإجباري من وجود يوم مفتوح وتوقيت صحيح
+  const readSchedule = (prefix, tabName, labelAr, isPaused) => {
+    const sched = {};
+    let openCnt = 0;
+    for (const w of WEEKDAYS_ORDER) {
+      const open = modal.querySelector(`[data-day-open="${prefix}-${w.day}"]`).checked;
+      const from = modal.querySelector(`[data-day-from="${prefix}-${w.day}"]`).value || '17:00';
+      const to = modal.querySelector(`[data-day-to="${prefix}-${w.day}"]`).value || '21:00';
+      if (open) {
+        openCnt++;
+        if (timeToMinutes(to) <= timeToMinutes(from)) {
+          switchTab(tabName);
+          showToast(`(${labelAr}) توقيت يوم ${w.name} غير صحيح: وقت الإغلاق يجب أن يكون بعد وقت الفتح.`, 'error');
+          return null;
+        }
+      }
+      sched[w.day] = { open, from, to };
+    }
+    if (openCnt === 0 && !isPaused) {
+      switchTab(tabName);
+      showToast(`(${labelAr}) إجباري تحديد يوم عمل مفتوح واحد على الأقل (أو إيقاف اللينك مؤقتاً).`, 'error');
+      return null;
+    }
+    return sched;
+  };
+
   modal.querySelector('#br-form').onsubmit = async (e) => {
     e.preventDefault();
     if (!requireOnline()) return;
 
-    const weeklySchedule = {};
-    let openCount = 0;
-    for (const w of WEEKDAYS_ORDER) {
-      const open = modal.querySelector(`[data-day-open="${w.day}"]`).checked;
-      const from = modal.querySelector(`[data-day-from="${w.day}"]`).value || '17:00';
-      const to = modal.querySelector(`[data-day-to="${w.day}"]`).value || '21:00';
-      if (open) {
-        openCount++;
-        if (timeToMinutes(to) <= timeToMinutes(from)) {
-          switchTab('schedule');
-          showToast(`توقيت يوم ${w.name} غير صحيح: وقت الإغلاق يجب أن يكون بعد وقت الفتح.`, 'error');
-          return;
-        }
-      }
-      weeklySchedule[w.day] = { open, from, to };
-    }
+    const pauseInternal = modal.querySelector('#br-pause-in').checked;
+    const pauseExternal = modal.querySelector('#br-pause-ext').checked;
 
-    if (openCount === 0) {
-      switchTab('schedule');
-      showToast('إجباري تحديد يوم عمل مفتوح واحد على الأقل.', 'error');
-      return;
-    }
+    const scheduleInternal = readSchedule('in', 'internal', 'كنيستنا', pauseInternal);
+    if (!scheduleInternal) return;
+    const scheduleExternal = readSchedule('ext', 'external', 'الكنائس التانية', pauseExternal);
+    if (!scheduleExternal) return;
 
     const services = modal.querySelector('#br-services').value
       .split('\n')
@@ -1409,21 +1460,26 @@ function openBookingRulesModal() {
 
     try {
       await setDoc(doc(db, 'system', 'bookingRules'), {
-        weeklySchedule,
-        timeStepMinutes: Number(modal.querySelector('#br-step').value) === 60 ? 60 : 30,
-        workingHoursNote: modal.querySelector('#br-hours-note').value.trim(),
-        maxBookingDays: Math.max(0, Number(modal.querySelector('#br-max-days').value || 0)),
         whatsappNumber: normalizeDigits(modal.querySelector('#br-wa').value),
-        pauseInternal: modal.querySelector('#br-pause-in').checked,
+        scheduleInternal,
+        timeStepInternal: Number(modal.querySelector('#br-step-in').value) === 60 ? 60 : 30,
+        maxBookingDaysInternal: Math.max(0, Number(modal.querySelector('#br-max-in').value || 0)),
+        workingHoursNoteInternal: modal.querySelector('#br-hnote-in').value.trim(),
+        pauseInternal,
         noticeInternal: modal.querySelector('#br-notice-in').value.trim(),
         termsInternal: modal.querySelector('#br-terms-in').value.trim(),
         internalServices: services.length ? services : DEFAULT_BOOKING_RULES.internalServices,
-        pauseExternal: modal.querySelector('#br-pause-ext').checked,
+
+        scheduleExternal,
+        timeStepExternal: Number(modal.querySelector('#br-step-ext').value) === 60 ? 60 : 30,
+        maxBookingDaysExternal: Math.max(0, Number(modal.querySelector('#br-max-ext').value || 0)),
+        workingHoursNoteExternal: modal.querySelector('#br-hnote-ext').value.trim(),
+        pauseExternal,
         noticeExternal: modal.querySelector('#br-notice-ext').value.trim(),
         termsExternal: modal.querySelector('#br-terms-ext').value.trim(),
         updatedAt: serverTimestamp()
       }, { merge: true });
-      showToast('تم حفظ أيام وساعات العمل والشروط وتطبيقها فوراً على لينكات الحجز!', 'success');
+      showToast('تم حفظ مواعيد وشروط كنيستنا والكنائس التانية بشكل منفصل وتطبيقها لحظياً!', 'success');
       modal.remove();
     } catch {
       showToast('فشل حفظ الإعدادات.', 'error');

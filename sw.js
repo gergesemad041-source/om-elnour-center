@@ -1,10 +1,5 @@
-const CACHE_NAME = 'om-elnour-v3.1.0';
-const APP_SHELL = [
-  '/',
-  '/index.html',
-  '/book-internal.html',
-  '/book-external.html',
-  '/css/style.css',
+const CACHE_NAME = 'om-elnour-v4.0.0';
+const STATIC_ASSETS = [
   '/manifest.json',
   '/assets/logo.png'
 ];
@@ -12,7 +7,7 @@ const APP_SHELL = [
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL).catch(() => {}))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS).catch(() => {}))
   );
 });
 
@@ -32,10 +27,12 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/')) return;
 
   event.respondWith(
-    fetch(req)
+    fetch(req, { cache: 'no-cache' })
       .then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        if (res && res.ok && (url.pathname.startsWith('/assets/') || url.pathname === '/manifest.json')) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
         return res;
       })
       .catch(() => caches.match(req))

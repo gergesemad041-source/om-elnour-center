@@ -25,6 +25,7 @@ import {
   WEEKDAYS_ORDER,
   BOOKING_STATUS_META,
   mergeBookingRules,
+  getModeRuleSet,
   getTodayISO,
   addDaysISO,
   diffDaysInclusive,
@@ -69,24 +70,22 @@ const PORTAL = {
 
 function ensureValidSelectedDatesAndTimes() {
   const today = getTodayISO();
+  const ms = getModeRuleSet(PORTAL.rules, MODE);
 
-  // ضمان أن تاريخ الاستلام يوم مفتوح >= اليوم
-  if (!PORTAL.pickupDate || PORTAL.pickupDate < today || !isDateOpen(PORTAL.pickupDate, PORTAL.rules)) {
-    PORTAL.pickupDate = findNextOpenDate(today, PORTAL.rules);
+  if (!PORTAL.pickupDate || PORTAL.pickupDate < today || !isDateOpen(PORTAL.pickupDate, PORTAL.rules, MODE)) {
+    PORTAL.pickupDate = findNextOpenDate(today, PORTAL.rules, MODE);
   }
 
-  // ضمان أن تاريخ الإرجاع يوم مفتوح >= تاريخ الاستلام
-  const maxDays = Number(PORTAL.rules.maxBookingDays || 0);
+  const maxDays = Number(ms.maxBookingDays || 0);
   const maxReturnISO = maxDays > 0 && PORTAL.pickupDate ? addDaysISO(PORTAL.pickupDate, maxDays - 1) : '';
 
   if (
     !PORTAL.returnDate ||
     PORTAL.returnDate < PORTAL.pickupDate ||
-    !isDateOpen(PORTAL.returnDate, PORTAL.rules) ||
+    !isDateOpen(PORTAL.returnDate, PORTAL.rules, MODE) ||
     (maxReturnISO && PORTAL.returnDate > maxReturnISO)
   ) {
-    // نختار أقرب يوم مفتوح بعد تاريخ الاستلام (أو نفس اليوم لو مفيش غيره)
-    const nextAfterPickup = PORTAL.pickupDate ? findNextOpenDate(addDaysISO(PORTAL.pickupDate, 1), PORTAL.rules) : '';
+    const nextAfterPickup = PORTAL.pickupDate ? findNextOpenDate(addDaysISO(PORTAL.pickupDate, 1), PORTAL.rules, MODE) : '';
     if (nextAfterPickup && (!maxReturnISO || nextAfterPickup <= maxReturnISO)) {
       PORTAL.returnDate = nextAfterPickup;
     } else {
@@ -94,15 +93,13 @@ function ensureValidSelectedDatesAndTimes() {
     }
   }
 
-  // ضبط ساعات الاستلام المتاحة لليوم المختار
-  const pickupSlots = getTimeSlotsForDate(PORTAL.pickupDate, PORTAL.rules);
+  const pickupSlots = getTimeSlotsForDate(PORTAL.pickupDate, PORTAL.rules, MODE);
   if (!pickupSlots.some((s) => s.value === PORTAL.pickupTime)) {
     PORTAL.pickupTime = pickupSlots[0]?.value || '';
   }
 
-  // ضبط ساعات الإرجاع المتاحة لليوم المختار
   const minRetTime = PORTAL.returnDate === PORTAL.pickupDate ? PORTAL.pickupTime : null;
-  const returnSlots = getTimeSlotsForDate(PORTAL.returnDate, PORTAL.rules, minRetTime);
+  const returnSlots = getTimeSlotsForDate(PORTAL.returnDate, PORTAL.rules, MODE, minRetTime);
   if (!returnSlots.some((s) => s.value === PORTAL.returnTime)) {
     PORTAL.returnTime = returnSlots[returnSlots.length > 1 ? 1 : 0]?.value || returnSlots[0]?.value || '';
   }
@@ -208,7 +205,7 @@ function renderPortal() {
   }
 
   const noticeText = MODE === 'external' ? PORTAL.rules.noticeExternal : PORTAL.rules.noticeInternal;
-  const hoursSummary = formatScheduleSummary(PORTAL.rules);
+  const hoursSummary = formatScheduleSummary(PORTAL.rules, MODE);
 
   if (!document.getElementById('portal-dates-card')) {
     root.innerHTML = `
@@ -341,7 +338,7 @@ function renderPortal() {
     };
 
     document.getElementById('portal-return-date-btn').onclick = () => {
-      const maxDays = Number(PORTAL.rules.maxBookingDays || 0);
+      const maxDays = Number(getModeRuleSet(PORTAL.rules, MODE).maxBookingDays || 0);
       const maxISO = maxDays > 0 && PORTAL.pickupDate ? addDaysISO(PORTAL.pickupDate, maxDays - 1) : '';
       openCustomCalendarModal({
         title: 'اختر يوم الإرجاع للمركز',
@@ -396,13 +393,13 @@ function syncDateTimeControls() {
   pLbl.textContent = formatArabicDate(PORTAL.pickupDate);
   rLbl.textContent = formatArabicDate(PORTAL.returnDate);
 
-  const pSlots = getTimeSlotsForDate(PORTAL.pickupDate, PORTAL.rules);
+  const pSlots = getTimeSlotsForDate(PORTAL.pickupDate, PORTAL.rules, MODE);
   pTimeSel.innerHTML = pSlots.length
     ? pSlots.map((s) => `<option value="${s.value}" ${s.value === PORTAL.pickupTime ? 'selected' : ''}>${s.label}</option>`).join('')
     : `<option value="">غير متاح</option>`;
 
   const minRetTime = PORTAL.returnDate === PORTAL.pickupDate ? PORTAL.pickupTime : null;
-  const rSlots = getTimeSlotsForDate(PORTAL.returnDate, PORTAL.rules, minRetTime);
+  const rSlots = getTimeSlotsForDate(PORTAL.returnDate, PORTAL.rules, MODE, minRetTime);
   rTimeSel.innerHTML = rSlots.length
     ? rSlots.map((s) => `<option value="${s.value}" ${s.value === PORTAL.returnTime ? 'selected' : ''}>${s.label}</option>`).join('')
     : `<option value="">غير متاح</option>`;
@@ -434,7 +431,7 @@ function openCustomCalendarModal({ title, selectedISO, minISO, maxISO, onSelect 
 
     for (let day = 1; day <= daysInMonth; day++) {
       const iso = `${viewYear}-${String(viewMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      const openDay = isDateOpen(iso, PORTAL.rules);
+      const openDay = isDateOpen(iso, PORTAL.rules, MODE);
       const beforeMin = minISO && iso < minISO;
       const afterMax = maxISO && iso > maxISO;
       const disabled = !openDay || beforeMin || afterMax;
@@ -462,7 +459,7 @@ function openCustomCalendarModal({ title, selectedISO, minISO, maxISO, onSelect 
     }
 
     const openDayNames = WEEKDAYS_ORDER
-      .filter((w) => PORTAL.rules.weeklySchedule[w.day]?.open)
+      .filter((w) => getModeRuleSet(PORTAL.rules, MODE).schedule[w.day]?.open)
       .map((w) => w.name)
       .join('، ');
 
@@ -922,7 +919,7 @@ function openCheckoutModal() {
       showToast('رقم الموبايل غير صحيح (11 رقماً ويبدأ بـ 010 أو 011 أو 012 أو 015).', 'error');
       return;
     }
-    if (!isDateOpen(PORTAL.pickupDate, PORTAL.rules) || !isDateOpen(PORTAL.returnDate, PORTAL.rules)) {
+    if (!isDateOpen(PORTAL.pickupDate, PORTAL.rules, MODE) || !isDateOpen(PORTAL.returnDate, PORTAL.rules, MODE)) {
       showToast('يجب اختيار أيام مفتوحة فقط من أيام عمل المركز.', 'error');
       return;
     }
@@ -1149,7 +1146,7 @@ function openRulesModal() {
   modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
   const portalTerms = (MODE === 'external' ? PORTAL.rules.termsExternal : PORTAL.rules.termsInternal) || '';
   const termsLines = portalTerms.split('\n').filter(Boolean);
-  const openRows = WEEKDAYS_ORDER.filter((w) => PORTAL.rules.weeklySchedule[w.day]?.open);
+  const openRows = WEEKDAYS_ORDER.filter((w) => getModeRuleSet(PORTAL.rules, MODE).schedule[w.day]?.open);
 
   modal.innerHTML = `
     <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl">
@@ -1161,10 +1158,10 @@ function openRulesModal() {
         <div class="bg-[#EBF3FF] p-3.5 rounded-2xl border border-[#C5D7F5] space-y-1.5">
           <strong class="block text-[#0B2A5B]">أيام وساعات عمل المركز:</strong>
           ${openRows.map((w) => {
-            const cfg = PORTAL.rules.weeklySchedule[w.day];
+            const cfg = msRules.schedule[w.day];
             return `<div class="flex justify-between text-xs font-bold"><span>• ${w.name}</span><span class="text-[#0B2A5B]">${formatArabicTime(cfg.from)} — ${formatArabicTime(cfg.to)}</span></div>`;
           }).join('')}
-          ${PORTAL.rules.workingHoursNote ? `<p class="text-[11px] text-slate-600 pt-1">${escapeHtml(PORTAL.rules.workingHoursNote)}</p>` : ''}
+          ${msRules.workingHoursNote ? `<p class="text-[11px] text-slate-600 pt-1">${escapeHtml(msRules.workingHoursNote)}</p>` : ''}
         </div>
         <div>
           <strong class="block text-[#0B2A5B] mb-2">تعليمات وشروط الاستعارة (${MODE === 'external' ? 'للكنائس التانية' : 'لخدام كنيستنا'}):</strong>

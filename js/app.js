@@ -7,10 +7,13 @@ import { renderSuperAdminView } from "./admin.js";
 import { renderSettingsView } from "./settings.js";
 import { renderInventoryView } from "./inventory.js";
 import { renderBookingsView } from "./bookings.js";
+import { renderTrackingView } from "./tracking.js";
+import { renderQuizView } from "./quiz.js";
 
 let deferredPrompt = null;
 let unsubPendingBadge = null;
 let unsubPendingBookingsBadge = null;
+let unsubPendingGradingBadge = null;
 
 // ===================== 1. تسجيل الـ Service Worker للتحديث اللحظي =====================
 if ('serviceWorker' in navigator) {
@@ -151,7 +154,8 @@ function renderHomeGrid(container) {
       desc: 'الأسئلة والتصحيح التلقائي واليدوي',
       icon: 'trophy',
       accent: '#D97706',
-      bg: '#FEF3C7'
+      bg: '#FEF3C7',
+      badge: APP_STATE.pendingGradingCount
     },
     {
       route: 'treasury',
@@ -241,8 +245,8 @@ registerRoutes({
   home: renderHomeGrid,
   inventory: renderInventoryView,
   bookings: renderBookingsView,
-  tracking: renderComingSoon('متابعة الخدام', 'سيتم تفعيله في المرحلة الرابعة مع تقارير Excel و PDF والربط بالمسابقة.', 'المرحلة 4'),
-  quiz: renderComingSoon('قسم المسابقة', 'سيتم تفعيله في المرحلة الرابعة مع التصحيح التلقائي واليدوي.', 'المرحلة 4'),
+  tracking: renderTrackingView,
+  quiz: renderQuizView,
   treasury: renderComingSoon('الصندوق (الماليات)', 'سيتم إضافة تفاصيل الصندوق والحسابات المالية قريباً وربطها بالحجوزات.', 'قريباً'),
   settings: renderSettingsView,
   'super-admin': renderSuperAdminView
@@ -271,6 +275,7 @@ function syncUI() {
   if (!APP_STATE.user) {
     if (unsubPendingBadge) { unsubPendingBadge(); unsubPendingBadge = null; }
     if (unsubPendingBookingsBadge) { unsubPendingBookingsBadge(); unsubPendingBookingsBadge = null; }
+    if (unsubPendingGradingBadge) { unsubPendingGradingBadge(); unsubPendingGradingBadge = null; }
     showOnly('auth-view');
     if (window.lucide) window.lucide.createIcons();
     return;
@@ -315,6 +320,15 @@ function syncUI() {
     const bq = query(collection(db, 'bookings'), where('status', '==', 'pending'));
     unsubPendingBookingsBadge = onSnapshot(bq, (snap) => {
       APP_STATE.pendingBookingsCount = snap.size;
+      if ((window.location.hash || '#home') === '#home') renderRoute('home');
+    }, () => {});
+  }
+
+  // عداد لحظي للإجابات التي تحتاج تصحيحاً يدوياً على كارت المسابقة
+  if ((hasPerm('quiz', 'grade') || hasPerm('quiz', 'manage')) && !unsubPendingGradingBadge) {
+    const gq = query(collection(db, 'quizSubmissions'), where('fullyGraded', '==', false));
+    unsubPendingGradingBadge = onSnapshot(gq, (snap) => {
+      APP_STATE.pendingGradingCount = snap.size;
       if ((window.location.hash || '#home') === '#home') renderRoute('home');
     }, () => {});
   }

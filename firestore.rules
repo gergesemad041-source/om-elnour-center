@@ -18,6 +18,10 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isActiveUser() {
+      return isSuperAdmin() || (userExists() && myDoc().status == 'active');
+    }
+
     function isActiveManager() {
       return userExists()
         && myDoc().status == 'active'
@@ -45,7 +49,7 @@ service cloud.firestore {
       allow write: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
     }
 
-    // قواعد ومواعيد وشروط الحجز
+    // قواعد ومواعيد وشروط الحجز (المنفصلة لكنيستنا والكنائس التانية)
     match /system/bookingRules {
       allow read: if true;
       allow write: if hasUserPerm('bookings', 'manageRules');
@@ -55,7 +59,9 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isSuperAdmin()
         || (isSignedIn() && request.auth.uid == uid)
-        || (isActiveManager() && resource.data.role == 'servant');
+        || (isActiveManager() && resource.data.role == 'servant')
+        || ((hasUserPerm('tracking', 'view') || hasUserPerm('tracking', 'edit'))
+            && resource.data.hiddenFromLists == false);
 
       allow create: if isSuperAdmin()
         || (isSignedIn()
@@ -80,7 +86,7 @@ service cloud.firestore {
       allow delete: if hasUserPerm('inventory', 'delete');
     }
 
-    // عناصر المحتويات (يسمح لمسؤول الاستلام والتسليم بتحديث قطع الصيانة تلقائياً عند الإرجاع)
+    // عناصر المحتويات
     match /inventory/{itemId} {
       allow read: if true;
       allow create: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
@@ -92,7 +98,7 @@ service cloud.firestore {
       allow delete: if hasUserPerm('inventory', 'delete');
     }
 
-    // سجل الحجوزات الكامل (محمي — لا يُقرأ إلا بصلاحية الحجوزات)
+    // سجل الحجوزات الكامل
     match /bookings/{bookingId} {
       allow create: if request.resource.data.status in ['pending', 'approved']
         && request.resource.data.type in ['internal', 'external'];
@@ -106,7 +112,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
-    // سجل المواعيد المحجوزة لمنع التعارض ومتابعة الحجز بالكود (بدون أي بيانات شخصية)
+    // سجل التواريخ المحجوزة ومتابعة الحجز بالكود (بدون بيانات شخصية)
     match /bookingSlots/{bookingId} {
       allow read: if true;
       allow create: if request.resource.data.status in ['pending', 'approved'];
@@ -115,11 +121,57 @@ service cloud.firestore {
         || hasUserPerm('bookings', 'handover');
     }
 
-    // صور البطاقات الشخصية للكنائس الخارجية (معزولة ومحمية بصلاحية viewIds فقط)
+    // صور البطاقات الشخصية (معزولة ومحمية بصلاحية viewIds فقط)
     match /bookingIds/{bookingId} {
       allow create: if true;
       allow read: if hasUserPerm('bookings', 'viewIds');
       allow update, delete: if isSuperAdmin();
+    }
+
+    // ===================== المرحلة 4: متابعة الخدام =====================
+    match /trackingServants/{servantId} {
+      allow read: if hasUserPerm('tracking', 'view') || hasUserPerm('tracking', 'edit');
+      allow write: if hasUserPerm('tracking', 'edit');
+    }
+
+    match /trackingLogs/{dateId} {
+      allow read: if hasUserPerm('tracking', 'view') || hasUserPerm('tracking', 'edit');
+      allow write: if hasUserPerm('tracking', 'edit');
+    }
+
+    // ===================== المرحلة 4: المسابقة =====================
+    match /quizzes/{quizId} {
+      allow read: if isActiveUser();
+      allow create, update, delete: if hasUserPerm('quiz', 'manage');
+    }
+
+    match /quizSubmissions/{subId} {
+      allow read: if hasUserPerm('quiz', 'manage')
+        || hasUserPerm('quiz', 'grade')
+        || (isActiveUser() && resource.data.userId == request.auth.uid);
+      allow create: if isActiveUser()
+        && hasUserPerm('quiz', 'participate')
+        && request.resource.data.userId == request.auth.uid;
+      allow update: if hasUserPerm('quiz', 'grade')
+        || hasUserPerm('quiz', 'manage')
+        || (isActiveUser()
+            && hasUserPerm('quiz', 'participate')
+            && resource.data.userId == request.auth.uid
+            && request.resource.data.userId == request.auth.uid);
+      allow delete: if hasUserPerm('quiz', 'manage');
+    }
+
+    match /quizScores/{subId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser()
+        && hasUserPerm('quiz', 'participate')
+        && request.resource.data.userId == request.auth.uid;
+      allow update: if hasUserPerm('quiz', 'grade')
+        || hasUserPerm('quiz', 'manage')
+        || (isActiveUser()
+            && hasUserPerm('quiz', 'participate')
+            && resource.data.userId == request.auth.uid);
+      allow delete: if hasUserPerm('quiz', 'manage');
     }
   }
 }
