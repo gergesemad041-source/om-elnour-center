@@ -117,3 +117,28 @@ export async function askPrepAssistant(prompt, items) {
     return { missingKey: false, ...localPrepFallback(prompt, items) };
   }
 }
+
+export async function verifyNationalIdImage(dataUrl, expectedName = '') {
+  try {
+    const match = String(dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) return { checked: false, note: 'تعذر قراءة صيغة الصورة.' };
+
+    const res = await fetch('/api/gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'verify_id',
+        mimeType: match[1],
+        imageBase64: match[2],
+        expectedName
+      })
+    });
+    const data = await res.json();
+    if (data.missingKey || !res.ok || !data.ok) {
+      return { checked: false, note: 'سيتم مراجعة صورة البطاقة يدوياً بواسطة مسؤول المركز.' };
+    }
+    return data.verification || { checked: false, note: 'سيتم المراجعة يدوياً.' };
+  } catch {
+    return { checked: false, note: 'سيتم مراجعة صورة البطاقة يدوياً بواسطة مسؤول المركز.' };
+  }
+}

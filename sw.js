@@ -1,7 +1,9 @@
-const CACHE_NAME = 'om-elnour-v2.0.0';
+const CACHE_NAME = 'om-elnour-v3.0.0';
 const APP_SHELL = [
   '/',
   '/index.html',
+  '/book-internal.html',
+  '/book-external.html',
   '/css/style.css',
   '/manifest.json',
   '/assets/logo.png'
@@ -22,7 +24,6 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// استراتيجية Network-First لضمان وصول التحديثات لحظياً عند كل المستخدمين
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;

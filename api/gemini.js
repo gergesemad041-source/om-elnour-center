@@ -1,7 +1,7 @@
 // Vercel Serverless Function — بوابة الذكاء الاصطناعي الآمنة لمركز أم النور
 const memoryCache = new Map();
 
-async function callGeminiAPI(apiKey, promptText) {
+async function callGeminiAPI(apiKey, parts) {
   const models = [
     process.env.GEMINI_MODEL || 'gemini-2.5-flash',
     'gemini-2.0-flash'
@@ -15,9 +15,9 @@ async function callGeminiAPI(apiKey, promptText) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
+          contents: [{ parts }],
           generationConfig: {
-            temperature: 0.4,
+            temperature: 0.3,
             responseMimeType: 'application/json'
           }
         })
@@ -63,9 +63,9 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    const { action, items, prompt } = req.body || {};
+    const { action, items, prompt, imageBase64, mimeType, expectedName } = req.body || {};
 
-    // 1) التصنيف الذكي للعناصر (توليد كلمات مفتاحية للبحث ومساعد التحضير)
+    // 1) التصنيف الذكي للعناصر
     if (action === 'tag_items') {
       if (!Array.isArray(items) || !items.length) {
         return res.status(400).json({ error: 'No items provided' });
@@ -92,7 +92,7 @@ ${JSON.stringify(batch)}
   ]
 }`;
 
-      const parsed = await callGeminiAPI(apiKey, aiPrompt);
+      const parsed = await callGeminiAPI(apiKey, [{ text: aiPrompt }]);
       return res.status(200).json({ ok: true, results: parsed.results || [] });
     }
 
@@ -136,7 +136,7 @@ ${JSON.stringify(compactItems)}
   ]
 }`;
 
-      const parsed = await callGeminiAPI(apiKey, aiPrompt);
+      const parsed = await callGeminiAPI(apiKey, [{ text: aiPrompt }]);
       const out = {
         advice: parsed.advice || '',
         recommended: Array.isArray(parsed.recommended) ? parsed.recommended : []
@@ -144,6 +144,47 @@ ${JSON.stringify(compactItems)}
       if (memoryCache.size > 80) memoryCache.clear();
       memoryCache.set(cacheKey, out);
       return res.status(200).json({ ok: true, ...out });
+    }
+
+    // 3) فحص صورة البطاقة الشخصية (للكنائس الخارجية)
+    if (action === 'verify_id') {
+      if (!imageBase64) {
+        return res.status(400).json({ error: 'imageBase64 is required' });
+      }
+
+      const verifyPrompt = `أنت نظام تحقق مبدئي من وضوح صورة بطاقة الرقم القومي المصرية (الوجه الأمامي) بغرض الأمانة في استعارة أدوات من مركز كنسي.
+الاسم الذي أدخله صاحب الطلب هو: "${String(expectedName || '').trim()}"
+
+افحص الصورة وأرجع JSON فقط بهذا الشكل الدقيق (بدون حفظ أو تكرار الرقم القومي الكامل للخصوصية):
+{
+  "isValidId": true/false (هل الصورة فعلاً لبطاقة رقم قومي مصرية أو إثبات هوية رسمي واضح؟),
+  "isClear": true/false (هل البيانات مقروءة بوضوح وليست مهزوزة أو مظلمة؟),
+  "extractedName": "الاسم المقروء من البطاقة إن وضح، أو نص فارغ",
+  "nameMatch": true/false (هل الاسم المقروء يتطابق بشكل معقول مع الاسم المدخل؟),
+  "note": "ملاحظة عربية قصيرة من جملة واحدة للمسؤول أو المستخدم"
+}`;
+
+      const parsed = await callGeminiAPI(apiKey, [
+        { text: verifyPrompt },
+        {
+          inline_data: {
+            mime_type: mimeType || 'image/jpeg',
+            data: imageBase64
+          }
+        }
+      ]);
+
+      return res.status(200).json({
+        ok: true,
+        verification: {
+          checked: true,
+          isValidId: Boolean(parsed.isValidId),
+          isClear: Boolean(parsed.isClear),
+          extractedName: String(parsed.extractedName || ''),
+          nameMatch: Boolean(parsed.nameMatch),
+          note: String(parsed.note || '')
+        }
+      });
     }
 
     return res.status(400).json({ error: 'Unknown action' });

@@ -6,5 +6,9 @@
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]
     }
+  ],
+  "rewrites": [
+    { "source": "/book/internal", "destination": "/book-internal.html" },
+    { "source": "/book/external", "destination": "/book-external.html" }
   ]
 }

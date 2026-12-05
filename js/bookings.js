@@ -1,0 +1,1324 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  setDoc,
+  onSnapshot,
+  writeBatch,
+  serverTimestamp
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { db } from "./firebase-config.js";
+import {
+  APP_STATE,
+  hasPerm,
+  escapeHtml,
+  normalizeArabic,
+  normalizeDigits,
+  requireOnline,
+  showToast
+} from "./state.js";
+import {
+  DEFAULT_BOOKING_RULES,
+  BOOKING_STATUS_META,
+  ACTIVE_BOOKING_STATUSES,
+  getTodayISO,
+  addDaysISO,
+  diffDaysInclusive,
+  formatArabicDate,
+  datesOverlap,
+  isOverdueBooking,
+  calcAvailableQty,
+  getUnitPrice,
+  calcCartTotal,
+  generateBookingCode,
+  buildWhatsAppUrl
+} from "./booking-utils.js";
+
+let unsubBookings = null;
+let unsubItems = null;
+let unsubRules = null;
+
+const BK_STATE = {
+  bookings: [],
+  items: [],
+  rules: { ...DEFAULT_BOOKING_RULES },
+  activeTab: 'list', // list | weekly | reports
+  statusFilter: 'all',
+  typeFilter: 'all',
+  searchQuery: '',
+  weekStartISO: getWeekStartSaturday(getTodayISO()),
+  reportFrom: addDaysISO(getTodayISO(), -30),
+  reportTo: addDaysISO(getTodayISO(), 30)
+};
+
+function getWeekStartSaturday(isoDate) {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const dayOfWeek = dt.getDay(); // 0 Sun .. 6 Sat
+  const diffToSat = (dayOfWeek + 1) % 7;
+  dt.setDate(dt.getDate() - diffToSat);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+export function cleanupBookingsListeners() {
+  if (unsubBookings) { unsubBookings(); unsubBookings = null; }
+  if (unsubItems) { unsubItems(); unsubItems = null; }
+  if (unsubRules) { unsubRules(); unsubRules = null; }
+}
+
+export function renderBookingsView(container) {
+  const canAny =
+    hasPerm('bookings', 'view') ||
+    hasPerm('bookings', 'approve') ||
+    hasPerm('bookings', 'editCancel') ||
+    hasPerm('bookings', 'handover');
+
+  if (!canAny) {
+    container.innerHTML = `<div class="bg-amber-50 text-amber-800 p-6 rounded-2xl font-bold text-center">لا تملك صلاحية عرض قسم الحجوزات.</div>`;
+    return;
+  }
+
+  const origin = window.location.origin;
+  const internalUrl = `${origin}/book/internal`;
+  const externalUrl = `${origin}/book/external`;
+
+  const canManageRules = hasPerm('bookings', 'manageRules');
+  const canCreateManual = hasPerm('bookings', 'approve') || hasPerm('bookings', 'editCancel');
+
+  container.innerHTML = `
+    <div class="space-y-5">
+      <!-- بطاقة اللينكات والأزرار الرئيسية -->
+      <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-[#C5D7F5]/70 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-xl font-black text-[#0B2A5B] flex items-center gap-2">
+              <i data-lucide="calendar-check-2" class="w-6 h-6 text-teal-600"></i>
+              إدارة الحجوزات والاستلام والتسليم
+            </h2>
+            <p class="text-xs text-slate-500 mt-0.5">متابعة طلبات كنيستنا والكنائس الخارجية لحظياً ومنع تعارض المواعيد.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            ${canCreateManual ? `
+              <button id="bk-btn-manual" class="px-4 py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold shadow flex items-center gap-1.5">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                إضافة حجز يدوي
+              </button>
+            ` : ''}
+            ${canManageRules ? `
+              <button id="bk-btn-rules" class="px-3.5 py-2.5 rounded-xl bg-[#EBF3FF] hover:bg-[#C5D7F5] text-[#0B2A5B] text-xs font-extrabold flex items-center gap-1.5">
+                <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+                المواعيد والشروط
+              </button>
+            ` : ''}
+            <button id="bk-btn-export" class="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5">
+              <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+              تصدير إكسيل
+            </button>
+          </div>
+        </div>
+
+        <!-- لينكات الحجز السريعة للمشاركة -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="bg-[#EBF3FF]/70 border border-[#C5D7F5] rounded-2xl p-3 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-xs font-black text-[#0B2A5B]">لينك حجز خدام كنيستنا (داخلي)</p>
+              <p class="text-[11px] text-slate-500 truncate dir-ltr text-right">${internalUrl}</p>
+            </div>
+            <div class="flex gap-1.5 shrink-0">
+              <button data-copy-url="${internalUrl}" class="px-3 py-1.5 rounded-xl bg-[#0B2A5B] text-white text-[11px] font-extrabold hover:bg-[#133B7C]">نسخ</button>
+              <a href="${internalUrl}" target="_blank" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[#0B2A5B] text-[11px] font-bold hover:bg-slate-50">فتح</a>
+            </div>
+          </div>
+
+          <div class="bg-teal-50/80 border border-teal-200 rounded-2xl p-3 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-xs font-black text-teal-900">لينك حجز الكنائس التانية (خارجي + بطاقة)</p>
+              <p class="text-[11px] text-teal-700/80 truncate dir-ltr text-right">${externalUrl}</p>
+            </div>
+            <div class="flex gap-1.5 shrink-0">
+              <button data-copy-url="${externalUrl}" class="px-3 py-1.5 rounded-xl bg-teal-700 text-white text-[11px] font-extrabold hover:bg-teal-800">نسخ</button>
+              <a href="${externalUrl}" target="_blank" class="px-2.5 py-1.5 rounded-xl bg-white border border-teal-200 text-teal-900 text-[11px] font-bold hover:bg-teal-50">فتح</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- مؤشرات سريعة -->
+        <div id="bk-kpis" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
+      </div>
+
+      <!-- التبويبات الفرعية -->
+      <div class="grid grid-cols-3 bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200">
+        <button data-bk-tab="list" class="py-2.5 rounded-xl text-xs sm:text-sm font-black transition">الطلبات والحجوزات</button>
+        <button data-bk-tab="weekly" class="py-2.5 rounded-xl text-xs sm:text-sm font-black transition">الجدول الأسبوعي</button>
+        <button data-bk-tab="reports" class="py-2.5 rounded-xl text-xs sm:text-sm font-black transition">التقارير والماليات</button>
+      </div>
+
+      <div id="bk-tab-body"></div>
+    </div>
+  `;
+
+  container.querySelectorAll('[data-copy-url]').forEach((btn) => {
+    btn.onclick = () => {
+      navigator.clipboard?.writeText(btn.dataset.copyUrl);
+      showToast('تم نسخ اللينك بنجاح! يمكنك إرساله الآن على واتساب.', 'success');
+    };
+  });
+
+  container.querySelectorAll('[data-bk-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      BK_STATE.activeTab = btn.dataset.bkTab;
+      renderActiveTab(container);
+    };
+  });
+
+  container.querySelector('#bk-btn-rules')?.addEventListener('click', () => openBookingRulesModal());
+  container.querySelector('#bk-btn-manual')?.addEventListener('click', () => openManualBookingModal());
+  container.querySelector('#bk-btn-export')?.addEventListener('click', () => exportBookingsExcel(BK_STATE.bookings));
+
+  cleanupBookingsListeners();
+
+  unsubRules = onSnapshot(doc(db, 'system', 'bookingRules'), (snap) => {
+    if (snap.exists()) BK_STATE.rules = { ...DEFAULT_BOOKING_RULES, ...snap.data() };
+  }, () => {});
+
+  unsubItems = onSnapshot(collection(db, 'inventory'), (snap) => {
+    BK_STATE.items = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
+  }, () => {});
+
+  unsubBookings = onSnapshot(collection(db, 'bookings'), (snap) => {
+    BK_STATE.bookings = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => {
+        const ta = a.createdAt?.seconds || 0;
+        const tb = b.createdAt?.seconds || 0;
+        return tb - ta;
+      });
+    renderKpis(container);
+    renderActiveTab(container);
+  }, () => showToast('تعذر تحميل الحجوزات — تأكد من نشر قواعد Firestore.', 'error'));
+
+  renderKpis(container);
+  renderActiveTab(container);
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function renderKpis(container) {
+  const el = container.querySelector('#bk-kpis');
+  if (!el) return;
+
+  const pending = BK_STATE.bookings.filter((b) => b.status === 'pending').length;
+  const approved = BK_STATE.bookings.filter((b) => b.status === 'approved').length;
+  const out = BK_STATE.bookings.filter((b) => b.status === 'handed_over').length;
+  const overdue = BK_STATE.bookings.filter((b) => isOverdueBooking(b)).length;
+
+  el.innerHTML = `
+    <button data-kpi-filter="pending" class="text-right bg-amber-50 hover:bg-amber-100/80 border border-amber-200 rounded-2xl p-3 transition">
+      <p class="text-[11px] font-bold text-amber-800">طلبات قيد المراجعة</p>
+      <p class="text-xl font-black text-amber-900">${pending}</p>
+    </button>
+    <button data-kpi-filter="approved" class="text-right bg-blue-50 hover:bg-blue-100/80 border border-blue-200 rounded-2xl p-3 transition">
+      <p class="text-[11px] font-bold text-blue-800">مقبول (بانتظار الاستلام)</p>
+      <p class="text-xl font-black text-[#0B2A5B]">${approved}</p>
+    </button>
+    <button data-kpi-filter="handed_over" class="text-right bg-indigo-50 hover:bg-indigo-100/80 border border-indigo-200 rounded-2xl p-3 transition">
+      <p class="text-[11px] font-bold text-indigo-800">قيد الاستعارة الآن</p>
+      <p class="text-xl font-black text-indigo-900">${out}</p>
+    </button>
+    <button data-kpi-filter="overdue" class="text-right ${overdue > 0 ? 'bg-red-50 border-red-300 animate-pulse' : 'bg-slate-50 border-slate-200'} border rounded-2xl p-3 transition">
+      <p class="text-[11px] font-bold ${overdue > 0 ? 'text-red-700' : 'text-slate-500'}">متأخر عن الإرجاع</p>
+      <p class="text-xl font-black ${overdue > 0 ? 'text-red-700' : 'text-slate-700'}">${overdue}</p>
+    </button>
+  `;
+
+  el.querySelectorAll('[data-kpi-filter]').forEach((btn) => {
+    btn.onclick = () => {
+      BK_STATE.activeTab = 'list';
+      BK_STATE.statusFilter = btn.dataset.kpiFilter;
+      renderActiveTab(container);
+    };
+  });
+}
+
+function renderActiveTab(container) {
+  container.querySelectorAll('[data-bk-tab]').forEach((btn) => {
+    const active = btn.dataset.bkTab === BK_STATE.activeTab;
+    btn.className = `py-2.5 rounded-xl text-xs sm:text-sm font-black transition ${active ? 'bg-[#0B2A5B] text-white shadow' : 'text-slate-600 hover:text-[#0B2A5B]'}`;
+  });
+
+  const body = container.querySelector('#bk-tab-body');
+  if (!body) return;
+
+  if (BK_STATE.activeTab === 'list') renderListTab(body);
+  else if (BK_STATE.activeTab === 'weekly') renderWeeklyTab(body);
+  else renderReportsTab(body);
+
+  if (window.lucide) window.lucide.createIcons();
+}
+
+// ===================== التبويب 1: قائمة الطلبات والحجوزات =====================
+function renderListTab(body) {
+  body.innerHTML = `
+    <div class="space-y-4">
+      <div class="flex flex-col sm:flex-row gap-2.5">
+        <div class="relative flex-1">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+          <input id="bk-search" type="search" value="${escapeHtml(BK_STATE.searchQuery)}"
+            placeholder="ابحث بكود الحجز، اسم الخادم، الموبايل، الكنيسة، أو اسم العنصر..."
+            class="w-full pr-10 pl-4 py-2.5 rounded-2xl bg-white border border-slate-200 text-xs sm:text-sm font-semibold outline-none focus:border-[#2563EB]" />
+        </div>
+        <select id="bk-status-filter" class="px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 text-xs font-bold text-[#0B2A5B]">
+          <option value="all">كل الحالات</option>
+          <option value="pending">قيد المراجعة</option>
+          <option value="approved">مقبول (بانتظار الاستلام)</option>
+          <option value="handed_over">تم التسليم للخادم</option>
+          <option value="overdue">متأخر عن الإرجاع</option>
+          <option value="returned">تم الإرجاع للمركز</option>
+          <option value="rejected">مرفوض</option>
+          <option value="cancelled">ملغي</option>
+        </select>
+        <select id="bk-type-filter" class="px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 text-xs font-bold text-[#0B2A5B]">
+          <option value="all">الكل (داخلي + خارجي)</option>
+          <option value="internal">كنيستنا فقط</option>
+          <option value="external">الكنائس الخارجية فقط</option>
+        </select>
+      </div>
+
+      <div id="bk-cards-list" class="space-y-3"></div>
+    </div>
+  `;
+
+  const sInp = body.querySelector('#bk-search');
+  const stSel = body.querySelector('#bk-status-filter');
+  const tySel = body.querySelector('#bk-type-filter');
+  stSel.value = BK_STATE.statusFilter;
+  tySel.value = BK_STATE.typeFilter;
+
+  const refresh = () => renderBookingCards(body.querySelector('#bk-cards-list'));
+  sInp.oninput = () => { BK_STATE.searchQuery = sInp.value; refresh(); };
+  stSel.onchange = () => { BK_STATE.statusFilter = stSel.value; refresh(); };
+  tySel.onchange = () => { BK_STATE.typeFilter = tySel.value; refresh(); };
+
+  refresh();
+}
+
+function renderBookingCards(listEl) {
+  if (!listEl) return;
+  const qNorm = normalizeArabic(BK_STATE.searchQuery);
+
+  const filtered = BK_STATE.bookings.filter((b) => {
+    if (BK_STATE.typeFilter !== 'all' && b.type !== BK_STATE.typeFilter) return false;
+    if (BK_STATE.statusFilter === 'overdue') {
+      if (!isOverdueBooking(b)) return false;
+    } else if (BK_STATE.statusFilter !== 'all' && b.status !== BK_STATE.statusFilter) {
+      return false;
+    }
+    if (qNorm) {
+      const itemsTxt = (b.items || []).map((x) => `${x.name} ${x.code}`).join(' ');
+      const hay = normalizeArabic(`${b.code} ${b.requesterName} ${b.requesterPhone} ${b.churchName} ${b.serviceName} ${itemsTxt}`);
+      if (!qNorm.split(' ').every((w) => hay.includes(w))) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-3xl p-10 text-center border border-slate-200">
+        <p class="font-black text-[#0B2A5B]">لا توجد حجوزات مطابقة حالياً</p>
+        <p class="text-xs text-slate-500 mt-1">شارك لينك الحجز مع الخدام أو أضف حجزاً يدوياً للبدء.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const canApprove = hasPerm('bookings', 'approve');
+  const canHandover = hasPerm('bookings', 'handover');
+  const canEdit = hasPerm('bookings', 'editCancel');
+
+  listEl.innerHTML = filtered.map((b) => {
+    const meta = BOOKING_STATUS_META[b.status] || BOOKING_STATUS_META.pending;
+    const overdue = isOverdueBooking(b);
+    const totalPieces = (b.items || []).reduce((s, x) => s + Number(x.qty || 0), 0);
+
+    return `
+      <div class="bg-white rounded-3xl p-4 sm:p-5 border ${overdue ? 'border-red-300 bg-red-50/20' : 'border-slate-200/90'} shadow-xs space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2.5 py-1 rounded-xl bg-[#0B2A5B] text-white text-xs font-black">${escapeHtml(b.code || '—')}</span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${b.type === 'external' ? 'bg-teal-100 text-teal-800' : 'bg-[#EBF3FF] text-[#0B2A5B]'}">
+              ${b.type === 'external' ? 'كنيسة خارجية' : 'كنيستنا'}
+            </span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${meta.badgeClass}">${meta.label}</span>
+            ${overdue ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-red-600 text-white">متأخر عن الإرجاع!</span>' : ''}
+          </div>
+          <div class="text-xs font-extrabold text-[#0B2A5B] flex items-center gap-1.5">
+            <i data-lucide="calendar" class="w-4 h-4 text-[#2563EB]"></i>
+            <span>${formatArabicDate(b.pickupDate)} ← ${formatArabicDate(b.returnDate)}</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div class="space-y-1">
+            <p class="font-black text-sm text-[#0B2A5B]">${escapeHtml(b.requesterName)}</p>
+            <p class="text-slate-600 font-bold">موبايل: ${escapeHtml(b.requesterPhone)} ${b.type === 'external' ? `• ${escapeHtml(b.churchName)}` : `• ${escapeHtml(b.serviceName || '')}`}</p>
+            ${b.notes ? `<p class="text-slate-500">ملاحظة: ${escapeHtml(b.notes)}</p>` : ''}
+          </div>
+
+          <div class="bg-slate-50 rounded-2xl p-3 border border-slate-200/70 space-y-1">
+            <div class="flex items-center justify-between font-extrabold text-[#0B2A5B]">
+              <span>الأصناف (${(b.items || []).length} / ${totalPieces} قطعة)</span>
+              <span>${Number(b.paidAmount || 0) > 0 ? `مدفوع: ${b.paidAmount} ج` : (Number(b.estimatedTotal || 0) > 0 ? `تقديري: ${b.estimatedTotal} ج` : 'بركة/مجاني')}</span>
+            </div>
+            <p class="text-slate-600 line-clamp-2">
+              ${(b.items || []).map((x) => `${escapeHtml(x.name)} (×${x.qty})`).join(' • ')}
+            </p>
+          </div>
+        </div>
+
+        <!-- أزرار الإجراءات -->
+        <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <button data-bk-det="${b.id}" class="text-xs font-black text-[#2563EB] hover:underline flex items-center gap-1">
+            <i data-lucide="eye" class="w-3.5 h-3.5"></i>
+            التفاصيل الكاملة ${b.hasIdImage && hasPerm('bookings', 'viewIds') ? 'والبطاقة' : ''}
+          </button>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${canApprove && b.status === 'pending' ? `
+              <button data-bk-approve="${b.id}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">قبول الحجز</button>
+              <button data-bk-reject="${b.id}" class="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold">رفض</button>
+            ` : ''}
+
+            ${canHandover && b.status === 'approved' ? `
+              <button data-bk-pickup="${b.id}" class="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold">تنفيذ التسليم للخادم</button>
+            ` : ''}
+
+            ${canHandover && b.status === 'handed_over' ? `
+              <button data-bk-return="${b.id}" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">استلام الإرجاع للمركز</button>
+            ` : ''}
+
+            ${canEdit && ACTIVE_BOOKING_STATUSES.has(b.status) ? `
+              <button data-bk-edit="${b.id}" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">تعديل</button>
+              <button data-bk-cancel="${b.id}" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-red-100 text-red-600 text-xs font-bold">إلغاء</button>
+            ` : ''}
+
+            ${buildQuickWhatsAppButton(b)}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('[data-bk-det]').forEach((el) => {
+    el.onclick = () => openBookingDetailsModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkDet));
+  });
+  listEl.querySelectorAll('[data-bk-approve]').forEach((el) => {
+    el.onclick = () => handleApproveBooking(BK_STATE.bookings.find((x) => x.id === el.dataset.bkApprove));
+  });
+  listEl.querySelectorAll('[data-bk-reject]').forEach((el) => {
+    el.onclick = () => handleStatusReasonAction(BK_STATE.bookings.find((x) => x.id === el.dataset.bkReject), 'rejected');
+  });
+  listEl.querySelectorAll('[data-bk-cancel]').forEach((el) => {
+    el.onclick = () => handleStatusReasonAction(BK_STATE.bookings.find((x) => x.id === el.dataset.bkCancel), 'cancelled');
+  });
+  listEl.querySelectorAll('[data-bk-pickup]').forEach((el) => {
+    el.onclick = () => openPickupHandoverModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkPickup));
+  });
+  listEl.querySelectorAll('[data-bk-return]').forEach((el) => {
+    el.onclick = () => openReturnHandoverModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkReturn));
+  });
+  listEl.querySelectorAll('[data-bk-edit]').forEach((el) => {
+    el.onclick = () => openEditBookingModal(BK_STATE.bookings.find((x) => x.id === el.dataset.bkEdit));
+  });
+
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function buildQuickWhatsAppButton(b) {
+  let msg = '';
+  if (isOverdueBooking(b)) {
+    msg = `سلام ونعمة أ/ ${b.requesterName}، تذكير لطيف من مركز أم النور بخصوص حجز كود (${b.code})، كان موعد الإرجاع يوم ${b.returnDate}. برجاء التنسيق لتسليم الأدوات في أقرب وقت.`;
+  } else if (b.status === 'approved') {
+    msg = `سلام ونعمة أ/ ${b.requesterName}، تم قبول وتأكيد حجزك في مركز أم النور بكود (${b.code}).\nموعد الاستلام: ${b.pickupDate}\nموعد الإرجاع: ${b.returnDate}\nمواعيد المركز: ${BK_STATE.rules.workingHours}`;
+  } else if (b.status === 'rejected') {
+    msg = `سلام ونعمة أ/ ${b.requesterName}، نعتذر عن عدم إمكانية تنفيذ طلب الحجز كود (${b.code}) في الوقت الحالي.${b.adminNote ? ' السبب: ' + b.adminNote : ''}`;
+  } else {
+    msg = `سلام ونعمة أ/ ${b.requesterName}، بخصوص طلب الحجز رقم (${b.code}) في مركز أم النور.`;
+  }
+  const url = buildWhatsAppUrl(b.requesterPhone, msg);
+  if (!url) return '';
+  return `<a href="${url}" target="_blank" rel="noopener" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-extrabold flex items-center gap-1" title="إرسال رسالة واتساب جاهزة"><i data-lucide="message-circle" class="w-3.5 h-3.5"></i>واتساب</a>`;
+}
+
+// ===================== تحديث الحالة (قبول / رفض / إلغاء) مع تزامن bookingSlots =====================
+async function handleApproveBooking(b) {
+  if (!b || !requireOnline()) return;
+
+  // فحص أي تعارض مع حجوزات مؤكدة أو مستلمة بالفعل قبل القبول
+  const confirmedSlots = BK_STATE.bookings.filter((x) => x.id !== b.id && (x.status === 'approved' || x.status === 'handed_over'));
+  const warnings = [];
+  for (const reqItem of (b.items || [])) {
+    const inv = BK_STATE.items.find((it) => it.id === reqItem.itemId);
+    if (!inv) continue;
+    const avail = calcAvailableQty(inv, b.pickupDate, b.returnDate, confirmedSlots, b.id);
+    if (reqItem.qty > avail) {
+      warnings.push(`• ${reqItem.name}: مطلوب ${reqItem.qty} والمتاح حالياً ${avail}`);
+    }
+  }
+  if (warnings.length) {
+    const proceed = confirm(`تنبيه تعارض كميات مع حجوزات مؤكدة أخرى:\n${warnings.join('\n')}\n\nهل تريد قبول الحجز رغم ذلك؟`);
+    if (!proceed) return;
+  }
+
+  const note = prompt('ملاحظة اختيارية للخادم عند القبول (اتركها فارغة لو لا توجد):', b.adminNote || '');
+  if (note === null) return;
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', b.id), {
+      status: 'approved',
+      adminNote: note.trim(),
+      approvedBy: APP_STATE.profile?.name || '',
+      approvedAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    batch.set(doc(db, 'bookingSlots', b.id), {
+      status: 'approved',
+      adminNote: note.trim(),
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+    await batch.commit();
+    showToast(`تم قبول الحجز ${b.code} بنجاح.`, 'success');
+  } catch {
+    showToast('فشل تحديث حالة الحجز.', 'error');
+  }
+}
+
+async function handleStatusReasonAction(b, newStatus) {
+  if (!b || !requireOnline()) return;
+  const label = newStatus === 'rejected' ? 'رفض' : 'إلغاء';
+  const reason = prompt(`اكتب سبب ${label} الحجز ${b.code} (اختياري):`, b.adminNote || '');
+  if (reason === null) return;
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', b.id), {
+      status: newStatus,
+      adminNote: reason.trim(),
+      updatedAt: serverTimestamp()
+    });
+    batch.set(doc(db, 'bookingSlots', b.id), {
+      status: newStatus,
+      adminNote: reason.trim(),
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+    await batch.commit();
+    showToast(`تم ${label} الحجز ${b.code} وتحرير الكميات المحجوزة.`, 'warning');
+  } catch {
+    showToast('فشل تحديث الحجز.', 'error');
+  }
+}
+
+// ===================== نافذة تنفيذ التسليم للخادم =====================
+function openPickupHandoverModal(b) {
+  if (!b) return;
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-indigo-700 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-black text-base">تنفيذ تسليم الأدوات للخادم</h3>
+          <p class="text-[11px] text-indigo-100">${escapeHtml(b.code)} — ${escapeHtml(b.requesterName)}</p>
+        </div>
+        <button class="pk-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+      <form id="pk-form" class="p-5 space-y-4">
+        <div class="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 space-y-2">
+          <p class="text-xs font-black text-[#0B2A5B]">تأكد من تسليم جميع الأصناف التالية:</p>
+          ${(b.items || []).map((x) => `
+            <label class="flex items-center justify-between text-xs font-bold text-slate-700 cursor-pointer">
+              <span class="flex items-center gap-2"><input type="checkbox" checked class="w-4 h-4" /> ${escapeHtml(x.name)}</span>
+              <span class="text-[#2563EB] font-black">× ${x.qty}</span>
+            </label>
+          `).join('')}
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">المبلغ المدفوع عند الاستلام (جنيه)</label>
+            <input id="pk-paid" type="number" min="0" value="${b.paidAmount || b.estimatedTotal || 0}"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black text-[#0B2A5B]" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">تأمين / ملاحظة استلام</label>
+            <input id="pk-note" type="text" placeholder="مثال: تم تسليم البطاقة / سليم"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="pk-close px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">إلغاء</button>
+          <button type="submit" class="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black">تأكيد التسليم</button>
+        </div>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('.pk-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+  modal.querySelector('#pk-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!requireOnline()) return;
+    const paid = Math.max(0, Number(modal.querySelector('#pk-paid').value || 0));
+    const handoverNote = modal.querySelector('#pk-note').value.trim();
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'bookings', b.id), {
+        status: 'handed_over',
+        paidAmount: paid,
+        handoverNote,
+        handedOverBy: APP_STATE.profile?.name || '',
+        handedOverAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      batch.set(doc(db, 'bookingSlots', b.id), {
+        status: 'handed_over',
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+      await batch.commit();
+      showToast(`تم تسجيل تسليم الحجز ${b.code} للخادم.`, 'success');
+      modal.remove();
+    } catch {
+      showToast('تعذر حفظ التسليم.', 'error');
+    }
+  };
+}
+
+// ===================== نافذة استلام الإرجاع للمركز (مع تحويل التالف للصيانة تلقائياً) =====================
+function openReturnHandoverModal(b) {
+  if (!b) return;
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-emerald-700 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-black text-base">استلام الإرجاع وفحص الأدوات</h3>
+          <p class="text-[11px] text-emerald-100">${escapeHtml(b.code)} — ${escapeHtml(b.requesterName)}</p>
+        </div>
+        <button class="rt-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+      <form id="rt-form" class="p-5 overflow-y-auto space-y-4 flex-1">
+        <p class="text-xs text-slate-600 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+          افحص كل صنف عند الإرجاع. لو فيه أي قطع تالفة أو محتاجة صيانة اكتب عددها، وهتتحول تلقائياً لـ <strong>"تحت الصيانة"</strong> في المخزون!
+        </p>
+
+        <div class="space-y-2.5">
+          ${(b.items || []).map((x, i) => `
+            <div class="bg-slate-50 rounded-2xl p-3 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-black text-[#0B2A5B]">${escapeHtml(x.name)}</p>
+                <p class="text-[11px] text-slate-500">الكمية المستعارة: ${x.qty}</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <label class="text-[11px] font-bold text-amber-800">عدد تالف/صيانة:</label>
+                <input type="number" min="0" max="${x.qty}" value="0" data-dmg-idx="${i}"
+                  class="w-20 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-black text-center" />
+              </div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">إجمالي المبلغ المحصّل النهائي (جنيه)</label>
+            <input id="rt-paid" type="number" min="0" value="${b.paidAmount || b.estimatedTotal || 0}"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black text-[#0B2A5B]" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظات الإرجاع / التلف</label>
+            <input id="rt-note" type="text" placeholder="مثال: تم الاستلام بالكامل سليم"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          </div>
+        </div>
+      </form>
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+        <button type="button" class="rt-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
+        <button type="submit" form="rt-form" class="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black">تأكيد الإرجاع وإغلاق الحجز</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('.rt-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+  modal.querySelector('#rt-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!requireOnline()) return;
+
+    const finalPaid = Math.max(0, Number(modal.querySelector('#rt-paid').value || 0));
+    const returnNote = modal.querySelector('#rt-note').value.trim();
+
+    try {
+      const batch = writeBatch(db);
+      const damagedReport = [];
+
+      modal.querySelectorAll('[data-dmg-idx]').forEach((inp) => {
+        const idx = Number(inp.dataset.dmgIdx);
+        const item = b.items[idx];
+        const dmg = Math.max(0, Math.min(Number(item.qty || 0), Number(inp.value || 0)));
+        if (dmg > 0) {
+          damagedReport.push({ itemId: item.itemId, name: item.name, qty: dmg });
+          const inv = BK_STATE.items.find((x) => x.id === item.itemId);
+          if (inv) {
+            const newMaint = Math.min(Number(inv.quantity || 0), Number(inv.maintenanceQty || 0) + dmg);
+            const noteStr = [inv.maintenanceNote, `تلف من حجز ${b.code}${returnNote ? ': ' + returnNote : ''}`].filter(Boolean).join(' | ');
+            batch.update(doc(db, 'inventory', inv.id), {
+              maintenanceQty: newMaint,
+              maintenanceNote: noteStr,
+              updatedAt: serverTimestamp()
+            });
+          }
+        }
+      });
+
+      batch.update(doc(db, 'bookings', b.id), {
+        status: 'returned',
+        paidAmount: finalPaid,
+        returnNote,
+        damagedOnReturn: damagedReport,
+        returnedBy: APP_STATE.profile?.name || '',
+        returnedAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      batch.set(doc(db, 'bookingSlots', b.id), {
+        status: 'returned',
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+
+      await batch.commit();
+      showToast(
+        damagedReport.length
+          ? `تم استلام الإرجاع وتحويل القطع التالفة للصيانة تلقائياً.`
+          : `تم استلام الحجز ${b.code} بالكامل وإتاحة الأدوات للحجز.`,
+        'success'
+      );
+      modal.remove();
+    } catch {
+      showToast('حدث خطأ أثناء تسجيل الإرجاع.', 'error');
+    }
+  };
+}
+
+// ===================== نافذة التفاصيل الكاملة + عرض البطاقة المحمي =====================
+function openBookingDetailsModal(b) {
+  if (!b) return;
+  const meta = BOOKING_STATUS_META[b.status] || BOOKING_STATUS_META.pending;
+  const canViewId = hasPerm('bookings', 'viewIds');
+
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-black text-base">تفاصيل الحجز ${escapeHtml(b.code || '')}</h3>
+          <p class="text-[11px] text-[#C5D7F5]">${b.type === 'external' ? 'كنيسة خارجية' : 'كنيستنا'} • ${meta.label}</p>
+        </div>
+        <button class="bd-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4 text-xs sm:text-sm">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+          <div><span class="text-slate-500 block text-[11px]">مقدم الطلب</span><strong class="text-[#0B2A5B]">${escapeHtml(b.requesterName)}</strong></div>
+          <div><span class="text-slate-500 block text-[11px]">الموبايل</span><strong class="text-[#0B2A5B]">${escapeHtml(b.requesterPhone)}</strong></div>
+          <div><span class="text-slate-500 block text-[11px]">${b.type === 'external' ? 'الكنيسة' : 'الخدمة / الأسرة'}</span><strong class="text-[#0B2A5B]">${escapeHtml(b.type === 'external' ? b.churchName : b.serviceName)}</strong></div>
+          <div><span class="text-slate-500 block text-[11px]">الفترة</span><strong class="text-[#0B2A5B]">${formatArabicDate(b.pickupDate)} ← ${formatArabicDate(b.returnDate)}</strong></div>
+          ${b.priestInfo ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">أبونا الكاهن / أمين الخدمة</span><strong>${escapeHtml(b.priestInfo)}</strong></div>` : ''}
+          ${b.purpose ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">الدرس / المناسبة</span><strong>${escapeHtml(b.purpose)}</strong></div>` : ''}
+          ${b.notes ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">ملاحظات مقدم الطلب</span><strong>${escapeHtml(b.notes)}</strong></div>` : ''}
+        </div>
+
+        <!-- الأصناف -->
+        <div class="border border-slate-200 rounded-2xl overflow-hidden">
+          <div class="bg-[#EBF3FF] px-4 py-2 font-black text-[#0B2A5B] text-xs">الأصناف المطلوبة</div>
+          <div class="divide-y divide-slate-100">
+            ${(b.items || []).map((x) => `
+              <div class="px-4 py-2.5 flex items-center justify-between text-xs">
+                <span class="font-bold text-[#0B2A5B]">${escapeHtml(x.name)} <span class="text-slate-400">(${escapeHtml(x.code || '')})</span></span>
+                <span class="font-black text-[#2563EB]">× ${x.qty}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="bg-slate-50 px-4 py-2.5 border-t flex justify-between text-xs font-extrabold">
+            <span>التقديري: ${Number(b.estimatedTotal || 0)} جنيه</span>
+            <span class="text-emerald-700">المدفوع فعلياً: ${Number(b.paidAmount || 0)} جنيه</span>
+          </div>
+        </div>
+
+        ${b.adminNote || b.handoverNote || b.returnNote ? `
+          <div class="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 text-xs space-y-1">
+            ${b.adminNote ? `<p><strong>ملاحظة المراجعة:</strong> ${escapeHtml(b.adminNote)}</p>` : ''}
+            ${b.handoverNote ? `<p><strong>ملاحظة التسليم:</strong> ${escapeHtml(b.handoverNote)} (${escapeHtml(b.handedOverBy || '')})</p>` : ''}
+            ${b.returnNote ? `<p><strong>ملاحظة الإرجاع:</strong> ${escapeHtml(b.returnNote)} (${escapeHtml(b.returnedBy || '')})</p>` : ''}
+          </div>
+        ` : ''}
+
+        <!-- قسم البطاقة الشخصية المحمي -->
+        ${b.hasIdImage ? `
+          <div class="border border-teal-200 bg-teal-50/50 rounded-2xl p-4 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <strong class="text-xs text-teal-900 flex items-center gap-1.5"><i data-lucide="shield-check" class="w-4 h-4"></i> البطاقة الشخصية المرفقة</strong>
+              ${canViewId
+                ? `<button id="bd-load-id" class="px-3 py-1.5 rounded-xl bg-teal-700 text-white text-xs font-extrabold">عرض صورة البطاقة</button>`
+                : `<span class="text-[11px] font-bold text-slate-500">مخفية (لا تملك صلاحية الاطلاع على البطاقات)</span>`}
+            </div>
+            ${b.idAiSummary?.checked ? `
+              <p class="text-[11px] font-bold ${b.idAiSummary.isValidId && b.idAiSummary.isClear ? 'text-emerald-700' : 'text-amber-700'}">
+                فحص الذكاء الاصطناعي: ${escapeHtml(b.idAiSummary.note || '')} ${b.idAiSummary.extractedName ? `(الاسم بالبطاقة: ${escapeHtml(b.idAiSummary.extractedName)})` : ''}
+              </p>
+            ` : ''}
+            <div id="bd-id-container"></div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  if (window.lucide) window.lucide.createIcons();
+
+  modal.addEventListener('click', (e) => { if (e.target === modal || e.target.closest('.bd-close')) modal.remove(); });
+
+  const loadIdBtn = modal.querySelector('#bd-load-id');
+  if (loadIdBtn) {
+    loadIdBtn.onclick = async () => {
+      loadIdBtn.disabled = true;
+      loadIdBtn.textContent = 'جاري التحميل...';
+      try {
+        const snap = await getDoc(doc(db, 'bookingIds', b.id));
+        const box = modal.querySelector('#bd-id-container');
+        if (snap.exists() && snap.data().idImage) {
+          box.innerHTML = `<img src="${snap.data().idImage}" alt="البطاقة الشخصية" class="w-full rounded-2xl border border-teal-200 shadow-sm mt-2" />`;
+          loadIdBtn.remove();
+        } else {
+          box.innerHTML = `<p class="text-xs text-red-600 font-bold">لم يتم العثور على صورة البطاقة.</p>`;
+        }
+      } catch {
+        showToast('تعذر تحميل صورة البطاقة — تأكد من صلاحية viewIds.', 'error');
+        loadIdBtn.disabled = false;
+        loadIdBtn.textContent = 'عرض صورة البطاقة';
+      }
+    };
+  }
+}
+
+// ===================== نافذة تعديل مواعيد وكميات الحجز =====================
+function openEditBookingModal(b) {
+  if (!b) return;
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+        <h3 class="font-black text-base">تعديل الحجز ${escapeHtml(b.code)}</h3>
+        <button class="eb-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+      <form id="eb-form" class="p-5 space-y-4">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ الاستلام</label>
+            <input id="eb-pickup" type="date" required value="${b.pickupDate}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ الإرجاع</label>
+            <input id="eb-return" type="date" required value="${b.returnDate}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold" />
+          </div>
+        </div>
+        <div class="space-y-2">
+          <p class="text-xs font-black text-[#0B2A5B]">تعديل الكميات (اكتب 0 لإزالة الصنف):</p>
+          ${(b.items || []).map((x, i) => `
+            <div class="flex items-center justify-between bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+              <span class="text-xs font-bold text-[#0B2A5B]">${escapeHtml(x.name)}</span>
+              <input type="number" min="0" value="${x.qty}" data-eb-qty="${i}" class="w-20 px-2 py-1 rounded-lg border border-slate-300 text-xs font-black text-center" />
+            </div>
+          `).join('')}
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة الإدارة</label>
+          <input id="eb-note" type="text" value="${escapeHtml(b.adminNote || '')}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+        </div>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="eb-close px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">إلغاء</button>
+          <button type="submit" class="px-6 py-2 rounded-xl bg-[#0B2A5B] text-white text-xs font-black">حفظ التعديلات</button>
+        </div>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('.eb-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+  modal.querySelector('#eb-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!requireOnline()) return;
+    const pickupDate = modal.querySelector('#eb-pickup').value;
+    const returnDate = modal.querySelector('#eb-return').value;
+    if (returnDate < pickupDate) {
+      showToast('تاريخ الإرجاع يجب أن يكون بعد أو نفس تاريخ الاستلام.', 'error');
+      return;
+    }
+
+    const updatedItems = [];
+    modal.querySelectorAll('[data-eb-qty]').forEach((inp) => {
+      const qty = Math.max(0, Number(inp.value || 0));
+      if (qty > 0) updatedItems.push({ ...b.items[Number(inp.dataset.ebQty)], qty });
+    });
+    if (!updatedItems.length) {
+      showToast('لا يمكن حفظ حجز بدون أصناف — يمكنك إلغاؤه بدلاً من ذلك.', 'error');
+      return;
+    }
+
+    const days = diffDaysInclusive(pickupDate, returnDate);
+    const adminNote = modal.querySelector('#eb-note').value.trim();
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'bookings', b.id), {
+        pickupDate,
+        returnDate,
+        days,
+        items: updatedItems,
+        adminNote,
+        updatedAt: serverTimestamp()
+      });
+      batch.set(doc(db, 'bookingSlots', b.id), {
+        pickupDate,
+        returnDate,
+        items: updatedItems.map((x) => ({ itemId: x.itemId, name: x.name, qty: x.qty })),
+        adminNote,
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+      await batch.commit();
+      showToast('تم تعديل الحجز بنجاح.', 'success');
+      modal.remove();
+    } catch {
+      showToast('تعذر حفظ التعديلات.', 'error');
+    }
+  };
+}
+
+// ===================== نافذة إضافة حجز يدوي سريع من لوحة الإدارة =====================
+function openManualBookingModal() {
+  if (!BK_STATE.items.length) {
+    showToast('أضف عناصر في قسم المحتويات أولاً قبل عمل حجز يدوي.', 'warning');
+    return;
+  }
+
+  const today = getTodayISO();
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+        <h3 class="font-black text-base">إضافة حجز يدوي (حضور مباشر / تليفون)</h3>
+        <button class="mb-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+      <form id="mb-form" class="p-5 overflow-y-auto space-y-3.5 flex-1">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">النوع</label>
+            <select id="mb-type" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold">
+              <option value="internal">كنيستنا (داخلي)</option>
+              <option value="external">كنيسة خارجية</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">الحالة الابتدائية</label>
+            <select id="mb-status" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold">
+              <option value="approved">مقبول ومؤكد</option>
+              <option value="pending">قيد المراجعة</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">الاسم *</label>
+            <input id="mb-name" type="text" required placeholder="اسم الخادم" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">الموبايل *</label>
+            <input id="mb-phone" type="tel" required placeholder="01xxxxxxxxx" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">الخدمة / اسم الكنيسة</label>
+            <input id="mb-org" type="text" placeholder="ابتدائي / كنيسة ..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة</label>
+            <input id="mb-note" type="text" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ الاستلام</label>
+            <input id="mb-pickup" type="date" required value="${today}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ الإرجاع</label>
+            <input id="mb-return" type="date" required value="${addDaysISO(today, 2)}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+        </div>
+
+        <div class="border border-slate-200 rounded-2xl p-3 space-y-2 max-h-52 overflow-y-auto">
+          <p class="text-xs font-black text-[#0B2A5B]">اختر الأصناف والكميات:</p>
+          ${BK_STATE.items.map((it) => `
+            <div class="flex items-center justify-between gap-2 text-xs py-1 border-b border-slate-100 last:border-0">
+              <span class="font-bold text-slate-700 truncate">${escapeHtml(it.name)} <span class="text-slate-400">(${escapeHtml(it.code || '')})</span></span>
+              <input type="number" min="0" max="${it.quantity || 0}" value="0" data-mb-item="${it.id}"
+                class="w-16 px-2 py-1 rounded-lg border border-slate-300 text-center font-black" />
+            </div>
+          `).join('')}
+        </div>
+      </form>
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+        <button type="button" class="mb-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
+        <button type="submit" form="mb-form" class="px-6 py-2 rounded-xl bg-[#0B2A5B] text-white text-xs font-black">حفظ الحجز</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('.mb-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+  modal.querySelector('#mb-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!requireOnline()) return;
+
+    const type = modal.querySelector('#mb-type').value;
+    const status = modal.querySelector('#mb-status').value;
+    const pickupDate = modal.querySelector('#mb-pickup').value;
+    const returnDate = modal.querySelector('#mb-return').value;
+    if (returnDate < pickupDate) { showToast('تاريخ الإرجاع غير صحيح.', 'error'); return; }
+
+    const days = diffDaysInclusive(pickupDate, returnDate);
+    const chosen = [];
+    modal.querySelectorAll('[data-mb-item]').forEach((inp) => {
+      const qty = Math.max(0, Number(inp.value || 0));
+      if (qty > 0) {
+        const it = BK_STATE.items.find((x) => x.id === inp.dataset.mbItem);
+        if (it) chosen.push({ itemId: it.id, code: it.code || '', name: it.name, qty, unitPrice: getUnitPrice(it, type, APP_STATE.systemConfig.pricingMode, days) });
+      }
+    });
+    if (!chosen.length) { showToast('اختر صنفاً واحداً على الأقل.', 'error'); return; }
+
+    const code = generateBookingCode();
+    const org = modal.querySelector('#mb-org').value.trim();
+    const estimatedTotal = chosen.reduce((s, x) => s + x.unitPrice * x.qty, 0);
+
+    try {
+      const ref = doc(collection(db, 'bookings'));
+      const batch = writeBatch(db);
+      batch.set(ref, {
+        code,
+        type,
+        status,
+        pickupDate,
+        returnDate,
+        days,
+        requesterName: modal.querySelector('#mb-name').value.trim(),
+        requesterPhone: normalizeDigits(modal.querySelector('#mb-phone').value),
+        serviceName: type === 'internal' ? org : '',
+        churchName: type === 'external' ? (org || 'كنيسة خارجية') : 'كنيستنا',
+        notes: modal.querySelector('#mb-note').value.trim(),
+        hasIdImage: false,
+        items: chosen,
+        estimatedTotal,
+        paidAmount: 0,
+        adminNote: 'حجز يدوي من لوحة المركز',
+        createdBy: APP_STATE.profile?.name || '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      batch.set(doc(db, 'bookingSlots', ref.id), {
+        bookingId: ref.id,
+        code,
+        type,
+        status,
+        pickupDate,
+        returnDate,
+        items: chosen.map((x) => ({ itemId: x.itemId, name: x.name, qty: x.qty })),
+        adminNote: '',
+        updatedAt: serverTimestamp()
+      });
+      await batch.commit();
+      showToast(`تم تسجيل الحجز اليدوي بنجاح (${code}).`, 'success');
+      modal.remove();
+    } catch {
+      showToast('فشل حفظ الحجز اليدوي.', 'error');
+    }
+  };
+}
+
+// ===================== التبويب 2: الجدول الأسبوعي التفاعلي =====================
+function renderWeeklyTab(body) {
+  const daysArr = Array.from({ length: 7 }, (_, i) => addDaysISO(BK_STATE.weekStartISO, i));
+  const weekEndISO = daysArr[6];
+  const today = getTodayISO();
+
+  body.innerHTML = `
+    <div class="space-y-4">
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <button id="wk-prev" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-extrabold">‹ الأسبوع السابق</button>
+          <button id="wk-today" class="px-3 py-2 rounded-xl bg-[#EBF3FF] text-[#0B2A5B] text-xs font-extrabold">هذا الأسبوع</button>
+          <button id="wk-next" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-extrabold">الأسبوع القادم ›</button>
+        </div>
+        <p class="text-xs sm:text-sm font-black text-[#0B2A5B]">${formatArabicDate(BK_STATE.weekStartISO)} — ${formatArabicDate(weekEndISO)}</p>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-7 gap-3">
+        ${daysArr.map((iso) => {
+          const isToday = iso === today;
+          const pickups = BK_STATE.bookings.filter((b) => ACTIVE_BOOKING_STATUSES.has(b.status) && b.pickupDate === iso);
+          const returns = BK_STATE.bookings.filter((b) => (b.status === 'approved' || b.status === 'handed_over') && b.returnDate === iso);
+
+          return `
+            <div class="bg-white rounded-2xl border ${isToday ? 'border-[#2563EB] ring-2 ring-[#C5D7F5]' : 'border-slate-200'} p-3 flex flex-col gap-2 min-h-[170px]">
+              <div class="pb-2 border-b border-slate-100 flex items-center justify-between">
+                <span class="text-xs font-black ${isToday ? 'text-[#2563EB]' : 'text-[#0B2A5B]'}">${formatArabicDate(iso)}</span>
+                ${isToday ? '<span class="text-[10px] font-black bg-[#2563EB] text-white px-2 py-0.5 rounded-full">اليوم</span>' : ''}
+              </div>
+
+              <div class="space-y-1.5 flex-1">
+                ${pickups.map((b) => `
+                  <button data-wk-open="${b.id}" class="w-full text-right p-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 transition">
+                    <span class="block text-[10px] font-black text-blue-700">⬆ تسليم للخادم (${escapeHtml(b.code)})</span>
+                    <span class="block text-[11px] font-bold text-[#0B2A5B] truncate">${escapeHtml(b.requesterName)}</span>
+                  </button>
+                `).join('')}
+
+                ${returns.map((b) => `
+                  <button data-wk-open="${b.id}" class="w-full text-right p-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 transition">
+                    <span class="block text-[10px] font-black text-amber-800">⬇ موعد إرجاع (${escapeHtml(b.code)})</span>
+                    <span class="block text-[11px] font-bold text-[#0B2A5B] truncate">${escapeHtml(b.requesterName)}</span>
+                  </button>
+                `).join('')}
+
+                ${!pickups.length && !returns.length ? `<p class="text-[11px] text-slate-400 text-center py-6">لا توجد مواعيد</p>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+
+  body.querySelector('#wk-prev').onclick = () => { BK_STATE.weekStartISO = addDaysISO(BK_STATE.weekStartISO, -7); renderWeeklyTab(body); };
+  body.querySelector('#wk-today').onclick = () => { BK_STATE.weekStartISO = getWeekStartSaturday(getTodayISO()); renderWeeklyTab(body); };
+  body.querySelector('#wk-next').onclick = () => { BK_STATE.weekStartISO = addDaysISO(BK_STATE.weekStartISO, 7); renderWeeklyTab(body); };
+  body.querySelectorAll('[data-wk-open]').forEach((btn) => {
+    btn.onclick = () => openBookingDetailsModal(BK_STATE.bookings.find((x) => x.id === btn.dataset.wkOpen));
+  });
+}
+
+// ===================== التبويب 3: التقارير والملخص المالي =====================
+function renderReportsTab(body) {
+  const inRange = BK_STATE.bookings.filter((b) =>
+    datesOverlap(b.pickupDate, b.returnDate, BK_STATE.reportFrom, BK_STATE.reportTo)
+  );
+  const internalCnt = inRange.filter((b) => b.type === 'internal').length;
+  const externalCnt = inRange.filter((b) => b.type === 'external').length;
+  const totalCollected = inRange.reduce((s, b) => s + Number(b.paidAmount || 0), 0);
+  const totalEstimated = inRange
+    .filter((b) => b.status !== 'rejected' && b.status !== 'cancelled')
+    .reduce((s, b) => s + Number(b.estimatedTotal || 0), 0);
+
+  // أكثر الأصناف طلباً
+  const itemFreq = {};
+  for (const b of inRange) {
+    if (b.status === 'rejected' || b.status === 'cancelled') continue;
+    for (const it of (b.items || [])) {
+      itemFreq[it.name] = (itemFreq[it.name] || 0) + Number(it.qty || 0);
+    }
+  }
+  const topItems = Object.entries(itemFreq).sort((a, b) => b[1] - a[1]).slice(0, 8);
+
+  body.innerHTML = `
+    <div class="space-y-4">
+      <div class="bg-white rounded-3xl p-4 border border-slate-200 flex flex-wrap items-end justify-between gap-3">
+        <div class="flex flex-wrap gap-3">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-500 mb-1">من تاريخ</label>
+            <input id="rep-from" type="date" value="${BK_STATE.reportFrom}" class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-500 mb-1">إلى تاريخ</label>
+            <input id="rep-to" type="date" value="${BK_STATE.reportTo}" class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+        </div>
+        <button id="rep-export-btn" class="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">تصدير تقرير الفترة لإكسيل</button>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="bg-white rounded-2xl p-4 border border-slate-200">
+          <p class="text-xs text-slate-500 font-bold">إجمالي الحجوزات</p>
+          <p class="text-2xl font-black text-[#0B2A5B] mt-1">${inRange.length}</p>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-slate-200">
+          <p class="text-xs text-slate-500 font-bold">داخلي / خارجي</p>
+          <p class="text-2xl font-black text-teal-700 mt-1">${internalCnt} / ${externalCnt}</p>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-slate-200">
+          <p class="text-xs text-slate-500 font-bold">المبلغ المحصّل فعلياً</p>
+          <p class="text-2xl font-black text-emerald-700 mt-1">${totalCollected} ج</p>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-slate-200">
+          <p class="text-xs text-slate-500 font-bold">الإجمالي التقديري للطلبات</p>
+          <p class="text-2xl font-black text-[#2563EB] mt-1">${totalEstimated} ج</p>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-3xl p-5 border border-slate-200 space-y-3">
+        <h3 class="font-black text-[#0B2A5B] text-sm">أكثر الوسائل طلباً في هذه الفترة</h3>
+        ${topItems.length ? `
+          <div class="space-y-2">
+            ${topItems.map(([name, cnt], idx) => `
+              <div class="flex items-center justify-between bg-slate-50 px-3.5 py-2.5 rounded-xl text-xs">
+                <span class="font-extrabold text-[#0B2A5B]">${idx + 1}. ${escapeHtml(name)}</span>
+                <span class="px-2.5 py-0.5 rounded-full bg-[#EBF3FF] text-[#2563EB] font-black">${cnt} قطعة</span>
+              </div>
+            `).join('')}
+          </div>
+        ` : `<p class="text-xs text-slate-400 text-center py-4">لا توجد بيانات كافية في هذه الفترة.</p>`}
+      </div>
+    </div>
+  `;
+
+  body.querySelector('#rep-from').onchange = (e) => { BK_STATE.reportFrom = e.target.value; renderReportsTab(body); };
+  body.querySelector('#rep-to').onchange = (e) => { BK_STATE.reportTo = e.target.value; renderReportsTab(body); };
+  body.querySelector('#rep-export-btn').onclick = () => exportBookingsExcel(inRange);
+}
+
+// ===================== نافذة تعديل مواعيد وشروط وتنبيهات الحجز =====================
+function openBookingRulesModal() {
+  const r = BK_STATE.rules;
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+        <h3 class="font-black text-base">إعدادات المواعيد والشروط وبوابات الحجز</h3>
+        <button class="br-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+      <form id="br-form" class="p-5 overflow-y-auto space-y-4 flex-1">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="flex items-center justify-between bg-slate-50 px-3.5 py-3 rounded-2xl border border-slate-200 cursor-pointer">
+            <span class="text-xs font-extrabold text-[#0B2A5B]">إيقاف حجز كنيستنا مؤقتاً</span>
+            <span class="toggle-switch"><input id="br-pause-in" type="checkbox" ${r.pauseInternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+          </label>
+          <label class="flex items-center justify-between bg-slate-50 px-3.5 py-3 rounded-2xl border border-slate-200 cursor-pointer">
+            <span class="text-xs font-extrabold text-[#0B2A5B]">إيقاف حجز الكنائس التانية مؤقتاً</span>
+            <span class="toggle-switch"><input id="br-pause-ext" type="checkbox" ${r.pauseExternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+          </label>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">الحد الأقصى لمدة الحجز (أيام)</label>
+            <input id="br-max-days" type="number" min="1" max="60" value="${r.maxBookingDays || 7}"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">رقم واتساب المركز للتواصل (اختياري)</label>
+            <input id="br-wa" type="tel" value="${escapeHtml(r.whatsappNumber || '')}" placeholder="01xxxxxxxxx"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">رسالة التنبيه الترحيبية أعلى لينكات الحجز</label>
+          <textarea id="br-notice" rows="2" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.noticeBanner || '')}</textarea>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">مواعيد العمل والاستلام والتسليم</label>
+          <textarea id="br-hours" rows="2" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.workingHours || '')}</textarea>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">شروط وتعليمات الحجز (كل شرط في سطر)</label>
+          <textarea id="br-terms" rows="4" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(r.terms || '')}</textarea>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">قائمة الخدمات والأسر (للينك الداخلي — كل خدمة في سطر)</label>
+          <textarea id="br-services" rows="4" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml((r.internalServices || []).join('\n'))}</textarea>
+        </div>
+      </form>
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+        <button type="button" class="br-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
+        <button type="submit" form="br-form" class="px-6 py-2.5 rounded-xl bg-[#0B2A5B] text-white text-xs font-black">حفظ القواعد</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('.br-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+  modal.querySelector('#br-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!requireOnline()) return;
+
+    const services = modal.querySelector('#br-services').value
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    try {
+      await setDoc(doc(db, 'system', 'bookingRules'), {
+        pauseInternal: modal.querySelector('#br-pause-in').checked,
+        pauseExternal: modal.querySelector('#br-pause-ext').checked,
+        maxBookingDays: Math.max(1, Number(modal.querySelector('#br-max-days').value || 7)),
+        whatsappNumber: normalizeDigits(modal.querySelector('#br-wa').value),
+        noticeBanner: modal.querySelector('#br-notice').value.trim(),
+        workingHours: modal.querySelector('#br-hours').value.trim(),
+        terms: modal.querySelector('#br-terms').value.trim(),
+        internalServices: services.length ? services : DEFAULT_BOOKING_RULES.internalServices,
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+      showToast('تم حفظ قواعد ومواعيد الحجز وتطبيقها فوراً على اللينكات.', 'success');
+      modal.remove();
+    } catch {
+      showToast('فشل حفظ الإعدادات.', 'error');
+    }
+  };
+}
+
+function exportBookingsExcel(list) {
+  if (!window.XLSX) {
+    showToast('مكتبة الإكسيل غير محملة حالياً.', 'error');
+    return;
+  }
+  const rows = list.map((b) => ({
+    'كود الحجز': b.code || '',
+    'النوع': b.type === 'external' ? 'كنيسة خارجية' : 'كنيستنا',
+    'الحالة': BOOKING_STATUS_META[b.status]?.label || b.status,
+    'الاسم': b.requesterName || '',
+    'الموبايل': b.requesterPhone || '',
+    'الكنيسة / الخدمة': b.type === 'external' ? (b.churchName || '') : (b.serviceName || ''),
+    'تاريخ الاستلام': b.pickupDate || '',
+    'تاريخ الإرجاع': b.returnDate || '',
+    'الأصناف': (b.items || []).map((x) => `${x.name} (×${x.qty})`).join(' | '),
+    'التقديري': b.estimatedTotal ?? 0,
+    'المدفوع': b.paidAmount ?? 0,
+    'ملاحظات': [b.notes, b.adminNote, b.handoverNote, b.returnNote].filter(Boolean).join(' / ')
+  }));
+
+  const ws = window.XLSX.utils.json_to_sheet(rows);
+  const wb = window.XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] };
+  window.XLSX.utils.book_append_sheet(wb, ws, 'الحجوزات');
+  window.XLSX.writeFile(wb, `حجوزات_مركز_ام_النور_${getTodayISO()}.xlsx`);
+  showToast(`تم تصدير ${rows.length} حجز إلى إكسيل.`, 'success');
+}

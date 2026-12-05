@@ -15,6 +15,7 @@ export const APP_STATE = {
     }
   },
   pendingUsersCount: 0,
+  pendingBookingsCount: 0,
   isOnline: navigator.onLine
 };
 

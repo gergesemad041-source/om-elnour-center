@@ -45,6 +45,12 @@ service cloud.firestore {
       allow write: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
     }
 
+    // قواعد ومواعيد وشروط الحجز
+    match /system/bookingRules {
+      allow read: if true;
+      allow write: if hasUserPerm('bookings', 'manageRules');
+    }
+
     // حسابات المستخدمين
     match /users/{uid} {
       allow read: if isSuperAdmin()
@@ -67,22 +73,53 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
-    // أقسام المحتويات (قراءة عامة للكتالوج ولينكات الحجز، والكتابة بصلاحية)
+    // أقسام المحتويات
     match /categories/{catId} {
       allow read: if true;
       allow create, update: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
       allow delete: if hasUserPerm('inventory', 'delete');
     }
 
-    // عناصر المحتويات
+    // عناصر المحتويات (يسمح لمسؤول الاستلام والتسليم بتحديث قطع الصيانة تلقائياً عند الإرجاع)
     match /inventory/{itemId} {
       allow read: if true;
       allow create: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
       allow update: if hasUserPerm('inventory', 'addEdit')
         || hasUserPerm('inventory', 'excelImport')
         || hasUserPerm('inventory', 'aiTag')
-        || hasUserPerm('inventory', 'maintenance');
+        || hasUserPerm('inventory', 'maintenance')
+        || hasUserPerm('bookings', 'handover');
       allow delete: if hasUserPerm('inventory', 'delete');
+    }
+
+    // سجل الحجوزات الكامل (محمي — لا يُقرأ إلا بصلاحية الحجوزات)
+    match /bookings/{bookingId} {
+      allow create: if request.resource.data.status in ['pending', 'approved']
+        && request.resource.data.type in ['internal', 'external'];
+      allow read: if hasUserPerm('bookings', 'view')
+        || hasUserPerm('bookings', 'approve')
+        || hasUserPerm('bookings', 'editCancel')
+        || hasUserPerm('bookings', 'handover');
+      allow update: if hasUserPerm('bookings', 'approve')
+        || hasUserPerm('bookings', 'editCancel')
+        || hasUserPerm('bookings', 'handover');
+      allow delete: if isSuperAdmin();
+    }
+
+    // سجل المواعيد المحجوزة لمنع التعارض ومتابعة الحجز بالكود (بدون أي بيانات شخصية)
+    match /bookingSlots/{bookingId} {
+      allow read: if true;
+      allow create: if request.resource.data.status in ['pending', 'approved'];
+      allow update, delete: if hasUserPerm('bookings', 'approve')
+        || hasUserPerm('bookings', 'editCancel')
+        || hasUserPerm('bookings', 'handover');
+    }
+
+    // صور البطاقات الشخصية للكنائس الخارجية (معزولة ومحمية بصلاحية viewIds فقط)
+    match /bookingIds/{bookingId} {
+      allow create: if true;
+      allow read: if hasUserPerm('bookings', 'viewIds');
+      allow update, delete: if isSuperAdmin();
     }
   }
 }

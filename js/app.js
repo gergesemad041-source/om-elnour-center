@@ -6,9 +6,11 @@ import { initAuthListener, initSystemConfigListener, loginUser, registerUser, lo
 import { renderSuperAdminView } from "./admin.js";
 import { renderSettingsView } from "./settings.js";
 import { renderInventoryView } from "./inventory.js";
+import { renderBookingsView } from "./bookings.js";
 
 let deferredPrompt = null;
 let unsubPendingBadge = null;
+let unsubPendingBookingsBadge = null;
 
 // ===================== 1. تسجيل الـ Service Worker للتحديث اللحظي =====================
 if ('serviceWorker' in navigator) {
@@ -130,7 +132,8 @@ function renderHomeGrid(container) {
       desc: 'طلبات الكنيسة والخارج والجدول الأسبوعي',
       icon: 'calendar-check-2',
       accent: '#0D9488',
-      bg: '#CCFBF1'
+      bg: '#CCFBF1',
+      badge: APP_STATE.pendingBookingsCount
     },
     {
       route: 'tracking',
@@ -237,7 +240,7 @@ function renderComingSoon(title, desc, badgeText = 'قريباً') {
 registerRoutes({
   home: renderHomeGrid,
   inventory: renderInventoryView,
-  bookings: renderComingSoon('قسم الحجوزات', 'سيتم تفعيله في المرحلة الثالثة (لينك كنيستنا والكنائس التانية، الجدول الأسبوعي، الاستلام والتسليم).', 'المرحلة 3'),
+  bookings: renderBookingsView,
   tracking: renderComingSoon('متابعة الخدام', 'سيتم تفعيله في المرحلة الرابعة مع تقارير Excel و PDF والربط بالمسابقة.', 'المرحلة 4'),
   quiz: renderComingSoon('قسم المسابقة', 'سيتم تفعيله في المرحلة الرابعة مع التصحيح التلقائي واليدوي.', 'المرحلة 4'),
   treasury: renderComingSoon('الصندوق (الماليات)', 'سيتم إضافة تفاصيل الصندوق والحسابات المالية قريباً وربطها بالحجوزات.', 'قريباً'),
@@ -267,6 +270,7 @@ function syncUI() {
 
   if (!APP_STATE.user) {
     if (unsubPendingBadge) { unsubPendingBadge(); unsubPendingBadge = null; }
+    if (unsubPendingBookingsBadge) { unsubPendingBookingsBadge(); unsubPendingBookingsBadge = null; }
     showOnly('auth-view');
     if (window.lucide) window.lucide.createIcons();
     return;
@@ -304,6 +308,15 @@ function syncUI() {
       APP_STATE.pendingUsersCount = snap.size;
       if ((window.location.hash || '#home') === '#home') renderRoute('home');
     });
+  }
+
+  // عداد لحظي لطلبات الحجز الجديدة على كارت الحجوزات
+  if (hasPerm('bookings', 'approve') && !unsubPendingBookingsBadge) {
+    const bq = query(collection(db, 'bookings'), where('status', '==', 'pending'));
+    unsubPendingBookingsBadge = onSnapshot(bq, (snap) => {
+      APP_STATE.pendingBookingsCount = snap.size;
+      if ((window.location.hash || '#home') === '#home') renderRoute('home');
+    }, () => {});
   }
 
   const currentHash = (window.location.hash || '#home').replace('#', '') || 'home';
