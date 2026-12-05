@@ -5,6 +5,7 @@ import { initRouter, registerRoutes, navigate, goBack, renderRoute } from "./rou
 import { initAuthListener, initSystemConfigListener, loginUser, registerUser, logoutUser } from "./auth.js";
 import { renderSuperAdminView } from "./admin.js";
 import { renderSettingsView } from "./settings.js";
+import { renderInventoryView } from "./inventory.js";
 
 let deferredPrompt = null;
 let unsubPendingBadge = null;
@@ -235,7 +236,7 @@ function renderComingSoon(title, desc, badgeText = 'قريباً') {
 // تسجيل المسارات
 registerRoutes({
   home: renderHomeGrid,
-  inventory: renderComingSoon('قسم المحتويات', 'سيتم تفعيله في المرحلة الثانية (الأقسام، ضغط الصور، الاستيراد من إكسيل، التصنيف الذكي).', 'المرحلة 2'),
+  inventory: renderInventoryView,
   bookings: renderComingSoon('قسم الحجوزات', 'سيتم تفعيله في المرحلة الثالثة (لينك كنيستنا والكنائس التانية، الجدول الأسبوعي، الاستلام والتسليم).', 'المرحلة 3'),
   tracking: renderComingSoon('متابعة الخدام', 'سيتم تفعيله في المرحلة الرابعة مع تقارير Excel و PDF والربط بالمسابقة.', 'المرحلة 4'),
   quiz: renderComingSoon('قسم المسابقة', 'سيتم تفعيله في المرحلة الرابعة مع التصحيح التلقائي واليدوي.', 'المرحلة 4'),
@@ -305,8 +306,12 @@ function syncUI() {
     });
   }
 
-  const currentHash = (window.location.hash || '#home').replace('#', '');
-  renderRoute(currentHash || 'home');
+  const currentHash = (window.location.hash || '#home').replace('#', '') || 'home';
+  const stateSig = `${p.uid}|${p.role}|${p.status}|${JSON.stringify(p.permissions)}|${JSON.stringify(APP_STATE.systemConfig.modules)}`;
+  if (window.__lastRenderedSig !== stateSig || !document.getElementById('main-content').innerHTML.trim()) {
+    window.__lastRenderedSig = stateSig;
+    renderRoute(currentHash);
+  }
 }
 
 initRouter();

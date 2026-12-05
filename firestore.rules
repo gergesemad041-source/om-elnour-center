@@ -10,30 +10,47 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email == 'gergesemad041@gmail.com';
     }
 
+    function userExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
     function myDoc() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
     function isActiveManager() {
-      return isSignedIn()
+      return userExists()
         && myDoc().status == 'active'
         && myDoc().role == 'manager';
     }
 
-    // إعدادات النظام العليا: القراءة لأي مستخدم مسجل، والكتابة للسوبر أدمن فقط
+    function hasUserPerm(group, perm) {
+      return isSuperAdmin()
+        || (userExists()
+            && myDoc().status == 'active'
+            && myDoc().permissions != null
+            && myDoc().permissions[group] != null
+            && myDoc().permissions[group][perm] == true);
+    }
+
+    // إعدادات النظام العليا
     match /system/config {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow write: if isSuperAdmin();
+    }
+
+    // هيكل الخانات المخصصة للمحتويات
+    match /system/inventorySchema {
+      allow read: if true;
+      allow write: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
     }
 
     // حسابات المستخدمين
     match /users/{uid} {
-      // المستخدم يقرأ ملفه، السوبر أدمن يقرأ الكل، والمسؤول يقرأ الخدام فقط (ولا يرى السوبر أدمن)
       allow read: if isSuperAdmin()
         || (isSignedIn() && request.auth.uid == uid)
         || (isActiveManager() && resource.data.role == 'servant');
 
-      // إنشاء حساب جديد: إجباري يكون خادم + معلق
       allow create: if isSuperAdmin()
         || (isSignedIn()
             && request.auth.uid == uid
@@ -41,7 +58,6 @@ service cloud.firestore {
             && request.resource.data.status == 'pending'
             && request.resource.data.hiddenFromLists == false);
 
-      // التعديل: السوبر أدمن يعدل الكل، والمسؤول يعدل الخدام فقط بدون ترقيتهم لمسؤول أو أدمن
       allow update: if isSuperAdmin()
         || (isActiveManager()
             && resource.data.role == 'servant'
@@ -49,6 +65,24 @@ service cloud.firestore {
             && request.resource.data.hiddenFromLists == false);
 
       allow delete: if isSuperAdmin();
+    }
+
+    // أقسام المحتويات (قراءة عامة للكتالوج ولينكات الحجز، والكتابة بصلاحية)
+    match /categories/{catId} {
+      allow read: if true;
+      allow create, update: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
+      allow delete: if hasUserPerm('inventory', 'delete');
+    }
+
+    // عناصر المحتويات
+    match /inventory/{itemId} {
+      allow read: if true;
+      allow create: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
+      allow update: if hasUserPerm('inventory', 'addEdit')
+        || hasUserPerm('inventory', 'excelImport')
+        || hasUserPerm('inventory', 'aiTag')
+        || hasUserPerm('inventory', 'maintenance');
+      allow delete: if hasUserPerm('inventory', 'delete');
     }
   }
 }

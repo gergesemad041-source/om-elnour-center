@@ -183,3 +183,75 @@ export function showToast(message, type = 'info') {
     setTimeout(() => el.remove(), 300);
   }, 3500);
 }
+
+// توحيد الحروف العربية لبحث ذكي سريع (أ/إ/آ -> ا، ة -> ه، ى -> ي، إزالة التشكيل)
+export function normalizeArabic(str = '') {
+  return String(str)
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// ضغط الصور تلقائياً على المتصفح قبل الحفظ (مجاني 100% بدون الحاجة لباقة Blaze)
+export function compressImageFile(file, maxDim = 540, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      reject(new Error('الملف المختار ليس صورة.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذر قراءة الصورة.'));
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('الصورة غير صالحة.'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let dataUrl = canvas.toDataURL('image/webp', quality);
+        if (!dataUrl.startsWith('data:image/webp')) {
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+        // إذا كان الحجم لا يزال كبيراً نقلل الجودة خطوة إضافية لضمان خفة قاعدة البيانات
+        if (dataUrl.length > 140000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+        }
+        const finalBytes = Math.round((dataUrl.length * 3) / 4);
+        resolve({
+          dataUrl,
+          originalBytes: file.size,
+          finalBytes,
+          width,
+          height
+        });
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function formatBytes(bytes = 0) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}

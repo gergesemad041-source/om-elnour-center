@@ -1,4 +1,4 @@
-const CACHE_NAME = 'om-elnour-v1.0.0';
+const CACHE_NAME = 'om-elnour-v2.0.0';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -22,12 +22,13 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// استراتيجية Network-First لملفات التطبيق لضمان وصول التحديثات لحظياً
+// استراتيجية Network-First لضمان وصول التحديثات لحظياً عند كل المستخدمين
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   event.respondWith(
     fetch(req)
