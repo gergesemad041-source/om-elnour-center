@@ -21,6 +21,10 @@ import {
 
 let unsubUsers = null;
 
+export function cleanupAdminListeners() {
+  if (unsubUsers) { unsubUsers(); unsubUsers = null; }
+}
+
 export function renderSuperAdminView(container) {
   if (!isSuperAdmin()) {
     container.innerHTML = `<div class="bg-red-50 text-red-700 p-6 rounded-2xl font-bold text-center">غير مصرح لك بدخول هذه الصفحة.</div>`;
@@ -151,7 +155,7 @@ export function renderSuperAdminView(container) {
   unsubUsers = onSnapshot(q, (snap) => {
     const users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     renderUsersForSuperAdmin(container, users);
-  });
+  }, () => {});
 }
 
 function renderUsersForSuperAdmin(container, users) {

@@ -192,7 +192,7 @@ export function renderInventoryView(container) {
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
     renderStatsAndCategories(container);
     renderItemsGrid(container);
-  }, () => showToast('تعذر تحميل الأقسام — تأكد من نشر قواعد Firestore.', 'error'));
+  }, () => { if (!APP_STATE.user) return; showToast('تعذر تحميل الأقسام — تأكد من نشر قواعد Firestore.', 'error') });
 
   unsubItems = onSnapshot(collection(db, 'inventory'), (snap) => {
     INV_STATE.items = snap.docs
@@ -200,7 +200,7 @@ export function renderInventoryView(container) {
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
     renderStatsAndCategories(container);
     renderItemsGrid(container);
-  }, () => showToast('تعذر تحميل العناصر — تأكد من نشر قواعد Firestore.', 'error'));
+  }, () => { if (!APP_STATE.user) return; showToast('تعذر تحميل العناصر — تأكد من نشر قواعد Firestore.', 'error') });
 }
 
 function renderStatsAndCategories(container) {

@@ -152,7 +152,7 @@ export function renderTrackingView(container) {
     loadDraftForSelectedDate();
     renderTrTopKpis(container);
     renderTrTab(container);
-  }, () => showToast('تعذر تحميل سجلات المتابعة — تأكد من نشر قواعد Firestore.', 'error'));
+  }, () => { if (!APP_STATE.user) return; showToast('تعذر تحميل سجلات المتابعة — تأكد من نشر قواعد Firestore.', 'error') });
 
   unsubQuizScores = onSnapshot(collection(db, 'quizScores'), (snap) => {
     const totals = {};

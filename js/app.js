@@ -1,19 +1,36 @@
 import { collection, onSnapshot, query, where } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { db } from "./firebase-config.js";
 import { APP_STATE, canSeeSection, hasPerm, isSuperAdmin } from "./state.js";
-import { initRouter, registerRoutes, navigate, goBack, renderRoute } from "./router.js";
+import { initRouter, registerRoutes, setBeforeRouteChange, navigate, goBack, renderRoute } from "./router.js";
 import { initAuthListener, initSystemConfigListener, loginUser, registerUser, logoutUser } from "./auth.js";
-import { renderSuperAdminView } from "./admin.js";
-import { renderSettingsView } from "./settings.js";
-import { renderInventoryView } from "./inventory.js";
-import { renderBookingsView } from "./bookings.js";
-import { renderTrackingView } from "./tracking.js";
-import { renderQuizView } from "./quiz.js";
+import { renderSuperAdminView, cleanupAdminListeners } from "./admin.js";
+import { renderSettingsView, cleanupSettingsListeners } from "./settings.js";
+import { renderInventoryView, cleanupInventoryListeners } from "./inventory.js";
+import { renderBookingsView, cleanupBookingsListeners } from "./bookings.js";
+import { renderTrackingView, cleanupTrackingListeners } from "./tracking.js";
+import { renderQuizView, cleanupQuizListeners } from "./quiz.js";
 
 let deferredPrompt = null;
 let unsubPendingBadge = null;
 let unsubPendingBookingsBadge = null;
 let unsubPendingGradingBadge = null;
+
+function cleanupAllViewListeners() {
+  cleanupAdminListeners();
+  cleanupSettingsListeners();
+  cleanupInventoryListeners();
+  cleanupBookingsListeners();
+  cleanupTrackingListeners();
+  cleanupQuizListeners();
+}
+
+function cleanupAllSessionListeners() {
+  cleanupAllViewListeners();
+  if (unsubPendingBadge) { unsubPendingBadge(); unsubPendingBadge = null; }
+  if (unsubPendingBookingsBadge) { unsubPendingBookingsBadge(); unsubPendingBookingsBadge = null; }
+  if (unsubPendingGradingBadge) { unsubPendingGradingBadge(); unsubPendingGradingBadge = null; }
+  window.__lastRenderedSig = null;
+}
 
 // ===================== 1. تسجيل الـ Service Worker للتحديث اللحظي =====================
 if ('serviceWorker' in navigator) {
@@ -110,8 +127,9 @@ registerForm.addEventListener('submit', async (e) => {
   }
 });
 
-document.getElementById('btn-logout').addEventListener('click', logoutUser);
-document.getElementById('btn-status-logout').addEventListener('click', logoutUser);
+const handleLogout = () => logoutUser(cleanupAllSessionListeners);
+document.getElementById('btn-logout').addEventListener('click', handleLogout);
+document.getElementById('btn-status-logout').addEventListener('click', handleLogout);
 document.getElementById('btn-status-refresh').addEventListener('click', () => window.location.reload());
 document.getElementById('btn-header-back').addEventListener('click', goBack);
 document.getElementById('header-logo-home').addEventListener('click', () => navigate('home'));
@@ -273,9 +291,7 @@ function syncUI() {
   setTimeout(() => splash.classList.add('hidden'), 500);
 
   if (!APP_STATE.user) {
-    if (unsubPendingBadge) { unsubPendingBadge(); unsubPendingBadge = null; }
-    if (unsubPendingBookingsBadge) { unsubPendingBookingsBadge(); unsubPendingBookingsBadge = null; }
-    if (unsubPendingGradingBadge) { unsubPendingGradingBadge(); unsubPendingGradingBadge = null; }
+    cleanupAllSessionListeners();
     showOnly('auth-view');
     if (window.lucide) window.lucide.createIcons();
     return;
@@ -312,7 +328,7 @@ function syncUI() {
     unsubPendingBadge = onSnapshot(pq, (snap) => {
       APP_STATE.pendingUsersCount = snap.size;
       if ((window.location.hash || '#home') === '#home') renderRoute('home');
-    });
+    }, () => {});
   }
 
   // عداد لحظي لطلبات الحجز الجديدة على كارت الحجوزات
@@ -341,6 +357,7 @@ function syncUI() {
   }
 }
 
+setBeforeRouteChange(() => cleanupAllViewListeners());
 initRouter();
 initSystemConfigListener(() => {
   if (APP_STATE.user) syncUI();

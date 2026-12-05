@@ -194,7 +194,7 @@ export function renderBookingsView(container) {
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
     renderKpis(container);
     renderActiveTab(container);
-  }, () => showToast('تعذر تحميل الحجوزات — تأكد من نشر قواعد Firestore.', 'error'));
+  }, () => { if (!APP_STATE.user) return; showToast('تعذر تحميل الحجوزات — تأكد من نشر قواعد Firestore.', 'error') });
 
   renderKpis(container);
   renderActiveTab(container);

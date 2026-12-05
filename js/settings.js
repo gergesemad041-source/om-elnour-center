@@ -19,6 +19,10 @@ import {
 
 let unsubServants = null;
 
+export function cleanupSettingsListeners() {
+  if (unsubServants) { unsubServants(); unsubServants = null; }
+}
+
 export function renderSettingsView(container) {
   const canApprove = hasPerm('users', 'approve');
   const canManagePerms = hasPerm('users', 'managePermissions');
@@ -74,7 +78,7 @@ export function renderSettingsView(container) {
     const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     renderServantLists(container, list, { canApprove, canManagePerms });
     if (window.lucide) window.lucide.createIcons();
-  });
+  }, () => {});
 }
 
 function renderServantLists(container, users, { canApprove, canManagePerms }) {

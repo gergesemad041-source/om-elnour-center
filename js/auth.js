@@ -89,6 +89,7 @@ export function initAuthListener(onAuthReady) {
       }
       onAuthReady();
     }, () => {
+      if (!auth.currentUser) return;
       showToast('تعذر تحميل بيانات الحساب، تأكد من الاتصال بالإنترنت.', 'error');
       onAuthReady();
     });
@@ -151,7 +152,11 @@ export async function registerUser({ name, phone, password }) {
   }
 }
 
-export async function logoutUser() {
+export async function logoutUser(beforeSignOut) {
+  if (typeof beforeSignOut === 'function') beforeSignOut();
+  if (unsubscribeProfile) { unsubscribeProfile(); unsubscribeProfile = null; }
+  APP_STATE.user = null;
+  APP_STATE.profile = null;
   await signOut(auth);
   showToast('تم تسجيل الخروج.', 'info');
 }

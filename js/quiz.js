@@ -121,7 +121,7 @@ export function renderQuizView(container) {
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
     renderQzTab(container);
-  }, () => showToast('تعذر تحميل المسابقات — تأكد من نشر قواعد Firestore.', 'error'));
+  }, () => { if (!APP_STATE.user) return; showToast('تعذر تحميل المسابقات — تأكد من نشر قواعد Firestore.', 'error') });
 
   unsubScores = onSnapshot(collection(db, 'quizScores'), (snap) => {
     QZ_STATE.scores = snap.docs.map((d) => ({ id: d.id, ...d.data() }));

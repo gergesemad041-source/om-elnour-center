@@ -1,5 +1,10 @@
 let routesMap = {};
 let currentPath = 'home';
+let beforeRouteChangeHook = null;
+
+export function setBeforeRouteChange(fn) {
+  beforeRouteChangeHook = fn;
+}
 
 // خريطة المسارات لبناء شريط الـ Breadcrumbs تلقائياً
 const ROUTE_META = {
@@ -49,6 +54,7 @@ export function goBack() {
 }
 
 export function renderRoute(route, params = {}) {
+  if (typeof beforeRouteChangeHook === 'function') beforeRouteChangeHook(route);
   currentPath = route;
   const handler = routesMap[route] || routesMap['home'];
 
