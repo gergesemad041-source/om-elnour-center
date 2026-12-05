@@ -121,7 +121,7 @@ function initPortal() {
     PORTAL.loaded.cfg = true;
     const aiBtn = document.getElementById('portal-btn-ai');
     if (aiBtn) {
-      const showAi = MODE === 'internal' && PORTAL.config.aiEnabled !== false;
+      const showAi = PORTAL.config.aiEnabled !== false;
       aiBtn.classList.toggle('hidden', !showAi);
       aiBtn.classList.toggle('flex', showAi);
     }
@@ -188,7 +188,7 @@ function renderPortal() {
     root.innerHTML = renderStatusBox(
       'pause-circle',
       'تم إيقاف استقبال الحجوزات مؤقتاً',
-      `تم إغلاق بوابة حجز ${MODE === 'external' ? 'الكنائس الخارجية' : 'كنيستنا'} مؤقتاً بواسطة إدارة المركز. يمكنك متابعة حالة حجوزاتك السابقة من الزر بالأعلى.`
+      `تم إغلاق بوابة الحجز مؤقتاً بواسطة إدارة المركز. يمكنك متابعة حالة حجوزاتك السابقة من الزر بالأعلى.`
     );
     document.getElementById('portal-cart-bar').classList.add('hidden');
     if (window.lucide) window.lucide.createIcons();
@@ -228,13 +228,13 @@ function renderPortal() {
       <!-- شريط التنبيه والمواعيد -->
       <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-[#C5D7F5] space-y-3">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold ${MODE === 'external' ? 'bg-teal-100 text-teal-800' : 'bg-[#EBF3FF] text-[#0B2A5B]'} w-fit">
-            <i data-lucide="${MODE === 'external' ? 'church' : 'sparkles'}" class="w-3.5 h-3.5"></i>
-            ${MODE === 'external' ? 'حجز الكنائس الخارجية (يتطلب صورة البطاقة الشخصية)' : 'حجز خدام كنيستنا'}
+          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-[#EBF3FF] text-[#0B2A5B] w-fit">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            حجز وسائل الإيضاح — مركز أم النور
           </span>
           <button id="portal-btn-rules" class="text-xs font-extrabold text-[#2563EB] hover:underline flex items-center gap-1 w-fit">
             <i data-lucide="info" class="w-3.5 h-3.5"></i>
-            مواعيد العمل وشروط حجز ${MODE === 'external' ? 'الكنائس الخارجية' : 'كنيستنا'}
+            مواعيد العمل وشروط الحجز
           </button>
         </div>
         <p id="portal-notice-text" class="text-xs sm:text-sm text-slate-700 leading-relaxed font-semibold"></p>
@@ -837,7 +837,7 @@ function openCheckoutModal() {
         <!-- عرض الشروط الخاصة بهذا اللينك تحديداً قبل الموافقة -->
         ${termsLines.length ? `
           <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1.5 text-[11px] text-slate-700">
-            <p class="font-black text-[#0B2A5B]">شروط حجز ${MODE === 'external' ? 'الكنائس الخارجية' : 'كنيستنا'}:</p>
+            <p class="font-black text-[#0B2A5B]">شروط وتعليمات الحجز:</p>
             <ul class="list-disc pr-4 space-y-1">
               ${termsLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
             </ul>
@@ -924,7 +924,7 @@ function openCheckoutModal() {
       return;
     }
     if (MODE === 'external' && !idCardDataUrl) {
-      showToast('يجب رفع صورة البطاقة الشخصية لإتمام حجز الكنائس الخارجية.', 'error');
+      showToast('يجب رفع صورة البطاقة الشخصية لإتمام طلب الحجز.', 'error');
       return;
     }
 
@@ -1144,14 +1144,15 @@ function openTrackModal() {
 function openRulesModal() {
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
-  const portalTerms = (MODE === 'external' ? PORTAL.rules.termsExternal : PORTAL.rules.termsInternal) || '';
+  const msRules = getModeRuleSet(PORTAL.rules, MODE);
+  const portalTerms = msRules.terms || '';
   const termsLines = portalTerms.split('\n').filter(Boolean);
-  const openRows = WEEKDAYS_ORDER.filter((w) => getModeRuleSet(PORTAL.rules, MODE).schedule[w.day]?.open);
+  const openRows = WEEKDAYS_ORDER.filter((w) => msRules.schedule[w.day]?.open);
 
   modal.innerHTML = `
     <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl">
       <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
-        <h3 class="font-black text-base">مواعيد العمل وشروط حجز ${MODE === 'external' ? 'الكنائس الخارجية' : 'كنيستنا'}</h3>
+        <h3 class="font-black text-base">مواعيد العمل وشروط الحجز</h3>
         <button class="rl-close p-1 rounded-lg hover:bg-white/15">✕</button>
       </div>
       <div class="p-5 space-y-4 text-xs sm:text-sm text-slate-700 leading-relaxed">
@@ -1164,7 +1165,7 @@ function openRulesModal() {
           ${msRules.workingHoursNote ? `<p class="text-[11px] text-slate-600 pt-1">${escapeHtml(msRules.workingHoursNote)}</p>` : ''}
         </div>
         <div>
-          <strong class="block text-[#0B2A5B] mb-2">تعليمات وشروط الاستعارة (${MODE === 'external' ? 'للكنائس التانية' : 'لخدام كنيستنا'}):</strong>
+          <strong class="block text-[#0B2A5B] mb-2">تعليمات وشروط الاستعارة:</strong>
           <ul class="space-y-1.5 list-disc pr-5">
             ${termsLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
           </ul>
