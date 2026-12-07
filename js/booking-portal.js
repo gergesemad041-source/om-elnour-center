@@ -15,6 +15,7 @@ import {
   normalizeDigits,
   isValidArabicTripleName,
   isValidEgyptianPhone,
+  hashPhoneForTracking,
   compressImageFile,
   formatBytes,
   requireOnline,
@@ -24,6 +25,9 @@ import {
   DEFAULT_BOOKING_RULES,
   WEEKDAYS_ORDER,
   BOOKING_STATUS_META,
+  ACTIVE_BOOKING_STATUSES,
+  PRODUCTION_STAGES,
+  PRODUCTION_FINAL_META,
   mergeBookingRules,
   getModeRuleSet,
   getTodayISO,
@@ -64,9 +68,22 @@ const PORTAL = {
   returnTime: '',
   selectedCatId: 'all',
   searchQuery: '',
-  cart: {}, // itemId -> qty
+  cart: {},        // itemId -> qty
+  customItems: [], // [{ id, name, qty, description, image }]
   loaded: { cfg: false, rules: false, items: false, slots: false }
 };
+
+function isCustomItemsAllowed() {
+  return MODE === 'external'
+    ? PORTAL.rules.allowCustomItemsExternal !== false
+    : PORTAL.rules.allowCustomItemsInternal !== false;
+}
+
+function isLeaderRequired() {
+  return MODE === 'external'
+    ? PORTAL.rules.requireLeaderExternal !== false
+    : PORTAL.rules.requireLeaderInternal !== false;
+}
 
 function ensureValidSelectedDatesAndTimes() {
   const today = getTodayISO();
@@ -188,7 +205,7 @@ function renderPortal() {
     root.innerHTML = renderStatusBox(
       'pause-circle',
       'تم إيقاف استقبال الحجوزات مؤقتاً',
-      `تم إغلاق بوابة الحجز مؤقتاً بواسطة إدارة المركز. يمكنك متابعة حالة حجوزاتك السابقة من الزر بالأعلى.`
+      'تم إغلاق بوابة الحجز مؤقتاً بواسطة إدارة المركز. يمكنك متابعة حالة حجوزاتك السابقة من الزر بالأعلى.'
     );
     document.getElementById('portal-cart-bar').classList.add('hidden');
     if (window.lucide) window.lucide.createIcons();
@@ -244,7 +261,7 @@ function renderPortal() {
         </div>
       </div>
 
-      <!-- الخطوة 1: اختيار تاريخ ووقت الاستلام والإرجاع (الأيام المغلقة مقفولة تلقائياً) -->
+      <!-- الخطوة 1: اختيار تاريخ ووقت الاستلام والإرجاع -->
       <div id="portal-dates-card" class="bg-gradient-to-l from-[#0B2A5B] to-[#174082] text-white rounded-3xl p-4 sm:p-5 shadow-lg space-y-3.5">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <h2 class="text-sm sm:text-base font-black flex items-center gap-2">
@@ -255,7 +272,6 @@ function renderPortal() {
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          <!-- الاستلام -->
           <div class="bg-white/10 rounded-2xl p-3.5 border border-white/15 space-y-2.5">
             <p class="text-xs font-black text-[#C5D7F5] flex items-center gap-1.5">
               <i data-lucide="arrow-up-right" class="w-4 h-4"></i>
@@ -278,7 +294,6 @@ function renderPortal() {
             </div>
           </div>
 
-          <!-- الإرجاع -->
           <div class="bg-white/10 rounded-2xl p-3.5 border border-white/15 space-y-2.5">
             <p class="text-xs font-black text-[#C5D7F5] flex items-center gap-1.5">
               <i data-lucide="arrow-down-left" class="w-4 h-4"></i>
@@ -303,6 +318,24 @@ function renderPortal() {
         </div>
       </div>
 
+      <!-- طلب وسيلة غير موجودة (تجهيز وسيلة جديدة) -->
+      <div id="portal-custom-banner" class="hidden bg-gradient-to-l from-indigo-50 to-white rounded-3xl p-4 border border-indigo-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-start gap-3">
+          <div class="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+            <i data-lucide="hammer" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <p class="text-xs sm:text-sm font-black text-[#0B2A5B]">لم تجد الوسيلة التي تحتاجها؟</p>
+            <p class="text-[11px] text-slate-600 font-semibold">يمكنك كتابة طلب لتجهيز وسيلة جديدة (مع إمكانية إرفاق صورة تصورية اختيارية) ليراجعها المسؤول.</p>
+          </div>
+        </div>
+        <button type="button" id="portal-btn-custom-aid" class="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow flex items-center justify-center gap-1.5 shrink-0 transition">
+          <i data-lucide="plus-circle" class="w-4 h-4"></i>
+          <span>طلب وسيلة غير موجودة</span>
+          <span id="portal-custom-count-pill" class="hidden px-2 py-0.5 rounded-full bg-white text-indigo-700 text-[10px] font-black">0</span>
+        </button>
+      </div>
+
       <!-- الخطوة 2: الأقسام والبحث -->
       <div class="space-y-3">
         <div id="portal-cats-bar" class="flex flex-wrap gap-2"></div>
@@ -319,6 +352,7 @@ function renderPortal() {
     `;
 
     document.getElementById('portal-btn-rules').onclick = openRulesModal;
+    document.getElementById('portal-btn-custom-aid').onclick = openCustomAidModal;
 
     document.getElementById('portal-pickup-date-btn').onclick = () => {
       openCustomCalendarModal({
@@ -376,11 +410,174 @@ function renderPortal() {
 
   document.getElementById('portal-notice-text').textContent = noticeText || '';
   document.getElementById('portal-hours-text').textContent = hoursSummary;
+
+  const customBanner = document.getElementById('portal-custom-banner');
+  if (customBanner) {
+    const allowed = isCustomItemsAllowed();
+    customBanner.classList.toggle('hidden', !allowed);
+    if (!allowed && PORTAL.customItems.length) {
+      PORTAL.customItems = [];
+    }
+    syncCustomCountPill();
+  }
+
   syncDateTimeControls();
   renderCategoriesBar();
   renderCatalog();
   updateCartBar();
   if (window.lucide) window.lucide.createIcons();
+}
+
+function syncCustomCountPill() {
+  const pill = document.getElementById('portal-custom-count-pill');
+  if (!pill) return;
+  pill.textContent = PORTAL.customItems.length;
+  pill.classList.toggle('hidden', PORTAL.customItems.length === 0);
+}
+
+// ===================== نافذة طلب وسيلة غير موجودة (مع صورة تصورية اختيارية بالكاميرا أو المعرض) =====================
+function openCustomAidModal() {
+  let draftPhoto = '';
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+
+  function renderInner() {
+    modal.innerHTML = `
+      <div class="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-indigo-200">
+        <div class="px-5 py-4 bg-indigo-700 text-white flex items-center justify-between">
+          <div>
+            <h3 class="font-black text-base">طلب تجهيز وسيلة غير موجودة</h3>
+            <p class="text-[11px] text-indigo-100">اكتب تفاصيل الوسيلة التي تحتاجها ليقوم المسؤول بمراجعتها وتجهيزها</p>
+          </div>
+          <button type="button" class="ca-close p-1 rounded-lg hover:bg-white/15">✕</button>
+        </div>
+
+        <div class="p-5 overflow-y-auto space-y-4 flex-1">
+          <form id="ca-form" class="space-y-3 bg-indigo-50/60 p-4 rounded-2xl border border-indigo-200">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-bold text-[#0B2A5B] mb-1">اسم الوسيلة المطلوبة *</label>
+                <input id="ca-name" type="text" required placeholder="مثال: ماكيت سفينة نوح / عروسة جندي روماني"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-[#0B2A5B] mb-1">العدد *</label>
+                <input id="ca-qty" type="number" min="1" max="50" value="1" required
+                  class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-black text-center" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-[#0B2A5B] mb-1">وصف وتفاصيل المطلوب (المقاس، الألوان، الفكرة) *</label>
+              <textarea id="ca-desc" rows="2" required placeholder="اشرح لنا فكرة الوسيلة بوضوح..."
+                class="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm"></textarea>
+            </div>
+
+            <div class="bg-white rounded-2xl p-3 border border-indigo-200/80 flex flex-col sm:flex-row items-center gap-3">
+              <div id="ca-photo-prev" class="w-16 h-16 rounded-xl bg-indigo-50 border border-indigo-200 overflow-hidden flex items-center justify-center shrink-0">
+                ${draftPhoto ? `<img src="${draftPhoto}" class="w-full h-full object-cover" />` : `<i data-lucide="image" class="w-6 h-6 text-indigo-400"></i>`}
+              </div>
+              <div class="flex-1 text-center sm:text-right space-y-1.5">
+                <p class="text-[11px] font-extrabold text-[#0B2A5B]">صورة تصورية للوسيلة (اختياري)</p>
+                <div class="flex flex-wrap justify-center sm:justify-start gap-2">
+                  <label class="px-3 py-1.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1">
+                    <i data-lucide="camera" class="w-3.5 h-3.5"></i>
+                    تصوير بالكاميرا
+                    <input id="ca-cam" type="file" accept="image/*" capture="environment" class="hidden" />
+                  </label>
+                  <label class="px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1">
+                    <i data-lucide="image" class="w-3.5 h-3.5"></i>
+                    اختيار من المعرض
+                    <input id="ca-gal" type="file" accept="image/*" class="hidden" />
+                  </label>
+                </div>
+                <p id="ca-photo-stat" class="text-[10px] font-bold text-emerald-700"></p>
+              </div>
+            </div>
+
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow">
+              + إضافة الوسيلة لطلب الحجز
+            </button>
+          </form>
+
+          ${PORTAL.customItems.length ? `
+            <div class="space-y-2">
+              <p class="text-xs font-black text-[#0B2A5B]">الوسائل الجديدة المضافة لطلبك (${PORTAL.customItems.length}):</p>
+              ${PORTAL.customItems.map((ci, idx) => `
+                <div class="flex items-center justify-between gap-2.5 bg-slate-50 p-3 rounded-2xl border border-slate-200 text-xs">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    ${ci.image ? `<img src="${ci.image}" class="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200" />` : ''}
+                    <div class="min-w-0">
+                      <p class="font-black text-[#0B2A5B] truncate">${escapeHtml(ci.name)} <span class="text-indigo-600">(× ${ci.qty})</span></p>
+                      <p class="text-[11px] text-slate-500 line-clamp-1">${escapeHtml(ci.description)}</p>
+                    </div>
+                  </div>
+                  <button type="button" data-ca-del="${idx}" class="px-2.5 py-1.5 rounded-xl bg-red-50 text-red-600 font-bold shrink-0">حذف</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+          <button type="button" class="ca-close px-5 py-2 rounded-xl bg-[#0B2A5B] text-white text-xs font-black">تم</button>
+        </div>
+      </div>
+    `;
+
+    if (window.lucide) window.lucide.createIcons();
+    modal.querySelectorAll('.ca-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+    const onPhoto = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const st = modal.querySelector('#ca-photo-stat');
+      st.textContent = 'جاري ضغط الصورة...';
+      try {
+        const res = await compressImageFile(file, 520, 0.68);
+        draftPhoto = res.dataUrl;
+        modal.querySelector('#ca-photo-prev').innerHTML = `<img src="${draftPhoto}" class="w-full h-full object-cover" />`;
+        st.textContent = `تم تجهيز الصورة (${formatBytes(res.finalBytes)})`;
+      } catch (err) {
+        st.textContent = '';
+        showToast(err.message || 'تعذر قراءة الصورة.', 'error');
+      }
+    };
+    modal.querySelector('#ca-cam').onchange = onPhoto;
+    modal.querySelector('#ca-gal').onchange = onPhoto;
+
+    modal.querySelector('#ca-form').onsubmit = (e) => {
+      e.preventDefault();
+      const name = modal.querySelector('#ca-name').value.trim();
+      const qty = Math.max(1, Number(modal.querySelector('#ca-qty').value || 1));
+      const description = modal.querySelector('#ca-desc').value.trim();
+      if (!name || !description) return;
+      PORTAL.customItems.push({
+        id: 'cust_' + Date.now().toString(36) + Math.floor(Math.random() * 99),
+        name,
+        qty,
+        description,
+        image: draftPhoto
+      });
+      draftPhoto = '';
+      syncCustomCountPill();
+      updateCartBar();
+      showToast(`تمت إضافة "${name}" إلى طلبك — اضغط "استكمال بيانات الحجز" بالأسفل لإرسال الطلب.`, 'success');
+      renderInner();
+    };
+
+    modal.querySelectorAll('[data-ca-del]').forEach((b) => {
+      b.onclick = () => {
+        PORTAL.customItems.splice(Number(b.dataset.caDel), 1);
+        syncCustomCountPill();
+        updateCartBar();
+        renderInner();
+      };
+    });
+  }
+
+  document.body.appendChild(modal);
+  renderInner();
 }
 
 function syncDateTimeControls() {
@@ -408,7 +605,7 @@ function syncDateTimeControls() {
 // ===================== تقويم عربي تفاعلي يقفل الأيام المغلقة تماماً =====================
 function openCustomCalendarModal({ title, selectedISO, minISO, maxISO, onSelect }) {
   const initialDate = selectedISO || minISO || getTodayISO();
-  let [viewYear, viewMonth] = initialDate.split('-').map(Number); // viewMonth: 1..12
+  let [viewYear, viewMonth] = initialDate.split('-').map(Number);
 
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4';
@@ -419,15 +616,12 @@ function openCustomCalendarModal({ title, selectedISO, minISO, maxISO, onSelect 
   ];
 
   function renderCal() {
-    const firstDayJs = new Date(viewYear, viewMonth - 1, 1).getDay(); // 0 Sun..6 Sat
-    // ترتيب الأعمدة يبدأ من السبت (6 -> 0, 0 -> 1, 1 -> 2, ..., 5 -> 6)
+    const firstDayJs = new Date(viewYear, viewMonth - 1, 1).getDay();
     const startOffset = (firstDayJs + 1) % 7;
     const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
 
     const cells = [];
-    for (let i = 0; i < startOffset; i++) {
-      cells.push(`<div></div>`);
-    }
+    for (let i = 0; i < startOffset; i++) cells.push(`<div></div>`);
 
     for (let day = 1; day <= daysInMonth; day++) {
       const iso = `${viewYear}-${String(viewMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -481,9 +675,7 @@ function openCustomCalendarModal({ title, selectedISO, minISO, maxISO, onSelect 
             ${WEEKDAYS_ORDER.map((w) => `<span>${w.short}</span>`).join('')}
           </div>
 
-          <div class="grid grid-cols-7 gap-1.5">
-            ${cells.join('')}
-          </div>
+          <div class="grid grid-cols-7 gap-1.5">${cells.join('')}</div>
 
           <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
             <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-[#EBF3FF] border border-[#2563EB]/30 inline-block"></span> متاح (${escapeHtml(openDayNames)})</span>
@@ -591,7 +783,7 @@ function renderCatalog() {
     grid.innerHTML = `
       <div class="col-span-full bg-white rounded-3xl p-10 text-center border border-slate-200">
         <p class="font-black text-[#0B2A5B]">لا توجد وسائل معروضة حالياً</p>
-        <p class="text-xs text-slate-500 mt-1">فور إضافة الوسائل في قسم المحتويات، سيختار الخادم منها ثم يضغط "استكمال بيانات الحجز" لكتابة بياناته.</p>
+        <p class="text-xs text-slate-500 mt-1">يمكنك البحث بكلمة أخرى أو استخدام زر "طلب وسيلة غير موجودة" بالأعلى.</p>
       </div>
     `;
     return;
@@ -618,7 +810,7 @@ function renderCatalog() {
             : `<div class="w-full h-full flex items-center justify-center text-slate-400"><i data-lucide="image" class="w-9 h-9 opacity-40"></i></div>`}
           <span class="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#0B2A5B]/90 text-white">${escapeHtml(it.code || '—')}</span>
           ${cat ? `<span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold text-white" style="background:${escapeHtml(cat.color || '#2563EB')}">${escapeHtml(cat.name)}</span>` : ''}
-          ${avail <= 0 ? `<div class="absolute inset-0 bg-slate-900/55 flex items-center justify-center"><span class="px-3.5 py-1.5 rounded-xl bg-red-600 text-white text-xs font-black shadow">محجوز بالكامل في هذه الفترة</span></div>` : ''}
+          ${avail <= 0 ? `<div class="absolute inset-0 bg-slate-900/55 flex items-center justify-center"><span class="px-3.5 py-1.5 rounded-xl bg-red-600 text-white text-xs font-black shadow">غير متاح في هذه الفترة</span></div>` : ''}
         </div>
 
         <div class="p-4 flex-1 flex flex-col gap-2">
@@ -698,7 +890,9 @@ function getCartDetailedItems() {
 function updateCartBar() {
   const bar = document.getElementById('portal-cart-bar');
   const detailed = getCartDetailedItems();
-  if (!detailed.length) {
+  const customCnt = PORTAL.customItems.length;
+
+  if (!detailed.length && !customCnt) {
     bar.classList.add('hidden');
     return;
   }
@@ -707,16 +901,21 @@ function updateCartBar() {
   const days = diffDaysInclusive(PORTAL.pickupDate, PORTAL.returnDate);
   const totalAmount = calcCartTotal(detailed, MODE, PORTAL.config.pricingMode, days);
 
+  const parts = [];
+  if (detailed.length) parts.push(`${detailed.length} أصناف (${totalPieces} قطعة)`);
+  if (customCnt) parts.push(`${customCnt} وسيلة جديدة للتجهيز`);
+
   document.getElementById('portal-cart-count').textContent =
-    `${detailed.length} أصناف (${totalPieces} قطعة) — ${formatArabicDate(PORTAL.pickupDate)} (${formatArabicTime(PORTAL.pickupTime)})`;
+    `${parts.join(' + ')} — ${formatArabicDate(PORTAL.pickupDate)} (${formatArabicTime(PORTAL.pickupTime)})`;
   document.getElementById('portal-cart-total').textContent =
-    totalAmount > 0 ? `الإجمالي التقديري: ${totalAmount} جنيه` : 'بدون رسوم ثابتة / حسب البركة';
+    totalAmount > 0 ? `الإجمالي التقديري للمخزون: ${totalAmount} جنيه` : (customCnt ? 'تُحدَّد تكلفة الوسيلة الجديدة بعد مراجعة المسؤول' : 'بدون رسوم ثابتة / حسب البركة');
 }
 
-// ===================== نافذة تسجيل بيانات الخادم وإتمام الحجز =====================
+// ===================== نافذة تسجيل بيانات الخادم وأمين الأسرة وإتمام الحجز =====================
 function openCheckoutModal() {
   const detailed = getCartDetailedItems();
-  if (!detailed.length) return;
+  const customList = [...PORTAL.customItems];
+  if (!detailed.length && !customList.length) return;
 
   const days = diffDaysInclusive(PORTAL.pickupDate, PORTAL.returnDate);
   const totalAmount = calcCartTotal(detailed, MODE, PORTAL.config.pricingMode, days);
@@ -725,15 +924,16 @@ function openCheckoutModal() {
     : DEFAULT_BOOKING_RULES.internalServices;
   const portalTerms = (MODE === 'external' ? PORTAL.rules.termsExternal : PORTAL.rules.termsInternal) || '';
   const termsLines = portalTerms.split('\n').filter(Boolean);
+  const leaderReq = isLeaderRequired();
 
   let idCardDataUrl = '';
   let idAiResult = null;
 
   const modal = document.createElement('div');
-  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4';
   modal.innerHTML = `
     <div class="bg-white rounded-3xl max-w-2xl w-full max-h-[93vh] flex flex-col overflow-hidden shadow-2xl">
-      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between shrink-0">
         <div>
           <h3 class="font-black text-base">تسجيل بياناتك وتأكيد الحجز</h3>
           <p class="text-[11px] text-[#C5D7F5]">
@@ -741,46 +941,101 @@ function openCheckoutModal() {
             الإرجاع: ${formatArabicDate(PORTAL.returnDate)} الساعة ${formatArabicTime(PORTAL.returnTime)}
           </p>
         </div>
-        <button class="co-close p-1 rounded-lg hover:bg-white/15">✕</button>
+        <button type="button" class="co-close p-1 rounded-lg hover:bg-white/15">✕</button>
       </div>
 
-      <form id="checkout-form" class="p-5 overflow-y-auto space-y-4 flex-1">
-        <!-- ملخص الأصناف -->
-        <div class="bg-[#EBF3FF]/60 border border-[#C5D7F5] rounded-2xl p-3.5 space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-black text-[#0B2A5B]">العناصر المختارة (${detailed.length})</span>
-            ${totalAmount > 0 ? `<span class="text-xs font-black text-[#2563EB]">الإجمالي: ${totalAmount} جنيه</span>` : ''}
+      <form id="checkout-form" class="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+        <!-- ملخص عناصر المخزون -->
+        ${detailed.length ? `
+          <div class="bg-[#EBF3FF]/60 border border-[#C5D7F5] rounded-2xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-black text-[#0B2A5B]">الوسائل المختارة من المخزون (${detailed.length})</span>
+              ${totalAmount > 0 ? `<span class="text-xs font-black text-[#2563EB]">الإجمالي: ${totalAmount} جنيه</span>` : ''}
+            </div>
+            <div class="divide-y divide-[#C5D7F5]/60 text-xs">
+              ${detailed.map((ci) => `
+                <div class="py-1.5 flex items-center justify-between gap-2">
+                  <span class="font-bold text-[#0B2A5B]">${escapeHtml(ci.name)} <span class="text-slate-400">(${escapeHtml(ci.code || '')})</span></span>
+                  <span class="font-black text-[#2563EB] shrink-0">× ${ci.qty}</span>
+                </div>
+              `).join('')}
+            </div>
           </div>
-          <div class="divide-y divide-[#C5D7F5]/60 text-xs">
-            ${detailed.map((ci) => `
-              <div class="py-1.5 flex items-center justify-between gap-2">
-                <span class="font-bold text-[#0B2A5B]">${escapeHtml(ci.name)} <span class="text-slate-400">(${escapeHtml(ci.code || '')})</span></span>
-                <span class="font-black text-[#2563EB] shrink-0">× ${ci.qty}</span>
-              </div>
-            `).join('')}
+        ` : ''}
+
+        <!-- ملخص الوسائل الجديدة المطلوب تجهيزها -->
+        ${customList.length ? `
+          <div class="bg-indigo-50 border border-indigo-200 rounded-2xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-black text-indigo-900">🛠️ وسائل جديدة مطلوب تجهيزها (${customList.length})</span>
+              <span class="text-[10px] font-extrabold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full">
+                ${PORTAL.rules.autoApproveCustomItems ? 'تأكيد تلقائي' : 'تتطلب مراجعة المسؤول'}
+              </span>
+            </div>
+            <div class="divide-y divide-indigo-200/60 text-xs">
+              ${customList.map((ci) => `
+                <div class="py-1.5 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <span class="font-bold text-indigo-950">${escapeHtml(ci.name)}</span>
+                    <p class="text-[11px] text-slate-600 line-clamp-1">${escapeHtml(ci.description)}</p>
+                  </div>
+                  <span class="font-black text-indigo-700 shrink-0">× ${ci.qty}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- بيانات الخادم مقدم الطلب -->
+        <div class="space-y-2.5 bg-slate-50/70 border border-slate-200 rounded-2xl p-3.5">
+          <p class="text-xs font-black text-[#0B2A5B]">بيانات الخادم مقدم الحجز</p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">اسم الخادم ثلاثي باللغة العربية *</label>
+              <input id="co-name" type="text" required placeholder="مثال: مينا جرجس عياد"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:border-[#2563EB] outline-none text-sm font-bold" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">رقم موبايل الخادم (واتساب) *</label>
+              <input id="co-phone" type="tel" required placeholder="01xxxxxxxxx"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:border-[#2563EB] outline-none text-sm font-bold" />
+            </div>
           </div>
         </div>
 
-        <!-- بيانات مقدم الطلب -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">الاسم ثلاثي باللغة العربية *</label>
-            <input id="co-name" type="text" required placeholder="مثال: مينا جرجس عياد"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-bold" />
+        <!-- بيانات أمين الأسرة / أبونا الكاهن (لمتابعة الحجز بأي من الرقمين) -->
+        <div class="space-y-2.5 bg-[#EBF3FF]/45 border border-[#C5D7F5] rounded-2xl p-3.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <p class="text-xs font-black text-[#0B2A5B]">
+              ${MODE === 'internal' ? 'بيانات أمين الأسرة / الاجتماع' : 'بيانات أبونا الكاهن أو أمين الخدمة'}
+              ${leaderReq ? '<span class="text-red-600">*</span>' : '<span class="text-slate-400 font-bold">(اختياري)</span>'}
+            </p>
+            <span class="text-[10px] font-bold text-[#2563EB]">يمكن متابعة الحجز برقم الخادم أو برقم الأمين</span>
           </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">رقم الموبايل (واتساب) *</label>
-            <input id="co-phone" type="tel" required placeholder="01xxxxxxxxx"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-bold" />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">
+                ${MODE === 'internal' ? 'اسم أمين الأسرة' : 'اسم أبونا الكاهن أو أمين الخدمة'} ${leaderReq ? '*' : '(اختياري)'}
+              </label>
+              <input id="co-leader-name" type="text" ${leaderReq ? 'required' : ''} placeholder="${MODE === 'internal' ? 'مثال: أ/ يوسف سمير' : 'مثال: أبونا بطرس / أ/ مينا'}"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:border-[#2563EB] outline-none text-sm font-bold" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">
+                ${MODE === 'internal' ? 'رقم موبايل أمين الأسرة' : 'رقم موبايل أبونا / أمين الخدمة'} ${leaderReq ? '*' : '(اختياري)'}
+              </label>
+              <input id="co-leader-phone" type="tel" ${leaderReq ? 'required' : ''} placeholder="01xxxxxxxxx"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:border-[#2563EB] outline-none text-sm font-bold" />
+            </div>
           </div>
         </div>
 
         ${MODE === 'internal' ? `
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">الخدمة / الأسرة / المرحلة *</label>
+              <label class="block text-xs font-bold text-slate-700 mb-1">الاجتماع / الأسرة / الخدمة *</label>
               <select id="co-service" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">
-                <option value="">اختر الخدمة...</option>
+                <option value="">اختر الاجتماع / الأسرة...</option>
                 ${services.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')}
               </select>
             </div>
@@ -798,14 +1053,14 @@ function openCheckoutModal() {
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">اسم أبونا الكاهن أو أمين الخدمة + رقمه</label>
-              <input id="co-priest" type="text" placeholder="اختياري لتسريع الموافقة"
+              <label class="block text-xs font-bold text-slate-700 mb-1">اسم الدرس أو المناسبة (اختياري)</label>
+              <input id="co-purpose" type="text" placeholder="مثال: مهرجان / حفلة / درس..."
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold" />
             </div>
           </div>
 
-          <div class="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-2.5">
-            <div class="flex items-center justify-between gap-2">
+          <div class="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
               <label class="text-xs font-black text-amber-950 flex items-center gap-1.5">
                 <i data-lucide="id-card" class="w-4 h-4 text-amber-700"></i>
                 صورة البطاقة الشخصية (الوجه الأمامي — مطلوبة) *
@@ -816,12 +1071,19 @@ function openCheckoutModal() {
               <div id="co-id-preview" class="w-36 h-24 rounded-xl bg-white border border-amber-200 overflow-hidden flex items-center justify-center shrink-0 text-slate-400">
                 <i data-lucide="camera" class="w-7 h-7 opacity-50"></i>
               </div>
-              <div class="flex-1 space-y-1.5 text-center sm:text-right">
-                <label class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold cursor-pointer transition">
-                  <i data-lucide="upload" class="w-3.5 h-3.5"></i>
-                  تصوير أو رفع البطاقة
-                  <input id="co-id-input" type="file" accept="image/*" class="hidden" />
-                </label>
+              <div class="flex-1 space-y-2 text-center sm:text-right w-full">
+                <div class="flex flex-wrap justify-center sm:justify-start gap-2">
+                  <label class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold cursor-pointer transition shadow-xs">
+                    <i data-lucide="camera" class="w-4 h-4"></i>
+                    تصوير البطاقة بالكاميرا
+                    <input id="co-id-cam" type="file" accept="image/*" capture="environment" class="hidden" />
+                  </label>
+                  <label class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold cursor-pointer transition shadow-xs">
+                    <i data-lucide="image" class="w-4 h-4"></i>
+                    اختيار من المعرض
+                    <input id="co-id-input" type="file" accept="image/*" class="hidden" />
+                  </label>
+                </div>
                 <p id="co-id-status" class="text-[11px] font-bold text-slate-600">تأكد من وضوح الاسم والصورة داخل البطاقة.</p>
               </div>
             </div>
@@ -834,7 +1096,6 @@ function openCheckoutModal() {
             class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"></textarea>
         </div>
 
-        <!-- عرض الشروط الخاصة بهذا اللينك تحديداً قبل الموافقة -->
         ${termsLines.length ? `
           <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1.5 text-[11px] text-slate-700">
             <p class="font-black text-[#0B2A5B]">شروط وتعليمات الحجز:</p>
@@ -850,7 +1111,7 @@ function openCheckoutModal() {
         </label>
       </form>
 
-      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2 shrink-0">
         <button type="button" class="co-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs sm:text-sm font-bold">رجوع</button>
         <button type="submit" form="checkout-form" id="co-submit-btn" class="px-6 py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs sm:text-sm font-black shadow">
           إرسال طلب الحجز
@@ -863,46 +1124,45 @@ function openCheckoutModal() {
 
   modal.querySelectorAll('.co-close').forEach((b) => (b.onclick = () => modal.remove()));
 
-  const idInput = modal.querySelector('#co-id-input');
-  if (idInput) {
-    idInput.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const statusEl = modal.querySelector('#co-id-status');
-      const previewEl = modal.querySelector('#co-id-preview');
-      statusEl.className = 'text-[11px] font-bold text-[#2563EB]';
-      statusEl.textContent = 'جاري ضغط الصورة والتحقق من وضوحها...';
+  const handleIdUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const statusEl = modal.querySelector('#co-id-status');
+    const previewEl = modal.querySelector('#co-id-preview');
+    statusEl.className = 'text-[11px] font-bold text-[#2563EB]';
+    statusEl.textContent = 'جاري ضغط الصورة والتحقق من وضوحها...';
 
-      try {
-        const res = await compressImageFile(file, 900, 0.78);
-        idCardDataUrl = res.dataUrl;
-        previewEl.innerHTML = `<img src="${idCardDataUrl}" class="w-full h-full object-cover" />`;
+    try {
+      const res = await compressImageFile(file, 900, 0.78);
+      idCardDataUrl = res.dataUrl;
+      previewEl.innerHTML = `<img src="${idCardDataUrl}" class="w-full h-full object-cover" />`;
 
-        if (PORTAL.config.aiEnabled !== false) {
-          const expectedName = modal.querySelector('#co-name').value.trim();
-          idAiResult = await verifyNationalIdImage(idCardDataUrl, expectedName);
-          if (idAiResult.checked) {
-            if (idAiResult.isValidId && idAiResult.isClear) {
-              statusEl.className = 'text-[11px] font-bold text-emerald-700';
-              statusEl.textContent = `✓ صورة البطاقة واضحة (${formatBytes(res.finalBytes)}) ${idAiResult.note ? '— ' + idAiResult.note : ''}`;
-            } else {
-              statusEl.className = 'text-[11px] font-bold text-amber-700';
-              statusEl.textContent = `⚠ تنبيه: ${idAiResult.note || 'الصورة غير واضحة بما يكفي، يُفضل إعادة التصوير بوضوح.'}`;
-            }
-          } else {
+      if (PORTAL.config.aiEnabled !== false) {
+        const expectedName = modal.querySelector('#co-name').value.trim();
+        idAiResult = await verifyNationalIdImage(idCardDataUrl, expectedName);
+        if (idAiResult.checked) {
+          if (idAiResult.isValidId && idAiResult.isClear) {
             statusEl.className = 'text-[11px] font-bold text-emerald-700';
-            statusEl.textContent = `تم تجهيز الصورة (${formatBytes(res.finalBytes)}) — ${idAiResult.note}`;
+            statusEl.textContent = `✓ صورة البطاقة واضحة (${formatBytes(res.finalBytes)}) ${idAiResult.note ? '— ' + idAiResult.note : ''}`;
+          } else {
+            statusEl.className = 'text-[11px] font-bold text-amber-700';
+            statusEl.textContent = `⚠ تنبيه: ${idAiResult.note || 'الصورة غير واضحة بما يكفي، يُفضل إعادة التصوير بوضوح.'}`;
           }
         } else {
           statusEl.className = 'text-[11px] font-bold text-emerald-700';
-          statusEl.textContent = `تم رفع وضغط الصورة (${formatBytes(res.finalBytes)}) بنجاح.`;
+          statusEl.textContent = `تم تجهيز الصورة (${formatBytes(res.finalBytes)}) — ${idAiResult.note}`;
         }
-      } catch (err) {
-        statusEl.className = 'text-[11px] font-bold text-red-600';
-        statusEl.textContent = err.message || 'تعذر قراءة الصورة.';
+      } else {
+        statusEl.className = 'text-[11px] font-bold text-emerald-700';
+        statusEl.textContent = `تم رفع وضغط الصورة (${formatBytes(res.finalBytes)}) بنجاح.`;
       }
-    });
-  }
+    } catch (err) {
+      statusEl.className = 'text-[11px] font-bold text-red-600';
+      statusEl.textContent = err.message || 'تعذر قراءة الصورة.';
+    }
+  };
+  modal.querySelector('#co-id-cam')?.addEventListener('change', handleIdUpload);
+  modal.querySelector('#co-id-input')?.addEventListener('change', handleIdUpload);
 
   modal.querySelector('#checkout-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -910,13 +1170,23 @@ function openCheckoutModal() {
 
     const name = modal.querySelector('#co-name').value.trim().replace(/\s+/g, ' ');
     const phone = normalizeDigits(modal.querySelector('#co-phone').value);
+    const leaderName = modal.querySelector('#co-leader-name').value.trim().replace(/\s+/g, ' ');
+    const leaderPhone = normalizeDigits(modal.querySelector('#co-leader-phone').value);
 
     if (!isValidArabicTripleName(name)) {
-      showToast('برجاء كتابة الاسم ثلاثي باللغة العربية فقط.', 'error');
+      showToast('برجاء كتابة اسم الخادم ثلاثي باللغة العربية فقط.', 'error');
       return;
     }
     if (!isValidEgyptianPhone(phone)) {
-      showToast('رقم الموبايل غير صحيح (11 رقماً ويبدأ بـ 010 أو 011 أو 012 أو 015).', 'error');
+      showToast('رقم موبايل الخادم غير صحيح (11 رقماً ويبدأ بـ 010 أو 011 أو 012 أو 015).', 'error');
+      return;
+    }
+    if (leaderReq && (!leaderName || !leaderPhone)) {
+      showToast('برجاء كتابة اسم ورقم موبايل أمين الأسرة / أبونا الكاهن.', 'error');
+      return;
+    }
+    if (leaderPhone && !isValidEgyptianPhone(leaderPhone)) {
+      showToast('رقم موبايل أمين الأسرة / أبونا غير صحيح (11 رقماً ويبدأ بـ 010 أو 011 أو 012 أو 015).', 'error');
       return;
     }
     if (!isDateOpen(PORTAL.pickupDate, PORTAL.rules, MODE) || !isDateOpen(PORTAL.returnDate, PORTAL.rules, MODE)) {
@@ -924,7 +1194,7 @@ function openCheckoutModal() {
       return;
     }
     if (MODE === 'external' && !idCardDataUrl) {
-      showToast('يجب رفع صورة البطاقة الشخصية لإتمام طلب الحجز.', 'error');
+      showToast('يجب تصوير أو رفع صورة البطاقة الشخصية لإتمام طلب الحجز.', 'error');
       return;
     }
 
@@ -946,7 +1216,12 @@ function openCheckoutModal() {
 
     try {
       const code = generateBookingCode();
-      const status = PORTAL.config.autoApproveBookings ? 'approved' : 'pending';
+      const hasCustom = customList.length > 0;
+      // الوضع الافتراضي للوسائل الجديدة: لازم مراجعة المسؤول (autoApproveCustomItems = false)
+      const status = hasCustom
+        ? (PORTAL.rules.autoApproveCustomItems ? 'approved' : 'pending')
+        : (PORTAL.config.autoApproveBookings ? 'approved' : 'pending');
+
       const bookingRef = doc(collection(db, 'bookings'));
       const slotRef = doc(db, 'bookingSlots', bookingRef.id);
 
@@ -957,6 +1232,91 @@ function openCheckoutModal() {
         qty: ci.qty,
         unitPrice: getUnitPrice(ci, MODE, PORTAL.config.pricingMode, days)
       }));
+
+      const customPayload = customList.map((ci, idx) => ({
+        customIndex: idx,
+        name: ci.name,
+        qty: ci.qty,
+        description: ci.description,
+        image: ci.image || ''
+      }));
+
+      const phoneHashes = [];
+      const h1 = await hashPhoneForTracking(phone);
+      if (h1) phoneHashes.push(h1);
+      if (leaderPhone) {
+        const h2 = await hashPhoneForTracking(leaderPhone);
+        if (h2 && !phoneHashes.includes(h2)) phoneHashes.push(h2);
+      }
+
+      const serviceName = MODE === 'internal' ? modal.querySelector('#co-service').value : '';
+      const churchName = MODE === 'external' ? modal.querySelector('#co-church').value.trim() : 'كنيستنا';
+      const purpose = modal.querySelector('#co-purpose')?.value?.trim() || '';
+      const createdAtMs = Date.now();
+
+      const customItemsProgress = [];
+      const batch = writeBatch(db);
+
+      // لو التأكيد التلقائي للوسائل الجديدة مفعّل من الأدمن/المسؤول: نحوّلها فوراً لقسم "تجهيز وسائل جديدة"
+      if (hasCustom && status === 'approved') {
+        for (const ci of customPayload) {
+          const prodRef = doc(collection(db, 'productionOrders'));
+          batch.set(prodRef, {
+            name: ci.name,
+            qty: ci.qty,
+            description: ci.description,
+            image: ci.image || '',
+            bookingId: bookingRef.id,
+            bookingCode: code,
+            bookingType: MODE,
+            customIndex: ci.customIndex,
+            pickupDate: PORTAL.pickupDate,
+            returnDate: PORTAL.returnDate,
+            requesterName: name,
+            requesterPhone: phone,
+            leaderName,
+            leaderPhone,
+            serviceName,
+            churchName,
+            source: 'booking_auto',
+            stages: ['buying_materials'],
+            finalStatus: 'active',
+            modificationNote: '',
+            materialsCost: 0,
+            familyPrice: 0,
+            paidAmount: 0,
+            history: [{
+              action: 'created',
+              detail: `تم تحويل الطلب تلقائياً من حجز ${code} لقسم تجهيز وسائل جديدة`,
+              by: 'النظام (تأكيد تلقائي)',
+              at: new Date().toISOString()
+            }],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
+          customItemsProgress.push({
+            orderId: prodRef.id,
+            customIndex: ci.customIndex,
+            name: ci.name,
+            qty: ci.qty,
+            stages: ['buying_materials'],
+            finalStatus: 'active',
+            modificationNote: ''
+          });
+        }
+      } else if (hasCustom) {
+        for (const ci of customPayload) {
+          customItemsProgress.push({
+            orderId: '',
+            customIndex: ci.customIndex,
+            name: ci.name,
+            qty: ci.qty,
+            stages: [],
+            finalStatus: 'pending_approval',
+            modificationNote: ''
+          });
+        }
+      }
 
       const bookingDoc = {
         code,
@@ -969,17 +1329,23 @@ function openCheckoutModal() {
         days,
         requesterName: name,
         requesterPhone: phone,
-        serviceName: MODE === 'internal' ? modal.querySelector('#co-service').value : '',
-        purpose: MODE === 'internal' ? modal.querySelector('#co-purpose').value.trim() : '',
-        churchName: MODE === 'external' ? modal.querySelector('#co-church').value.trim() : 'كنيستنا',
-        priestInfo: MODE === 'external' ? modal.querySelector('#co-priest').value.trim() : '',
+        leaderName,
+        leaderPhone,
+        serviceName,
+        purpose,
+        churchName,
+        priestInfo: MODE === 'external' ? [leaderName, leaderPhone].filter(Boolean).join(' - ') : '',
         notes: modal.querySelector('#co-notes').value.trim(),
         hasIdImage: MODE === 'external',
         idAiSummary: idAiResult || null,
         items: itemsPayload,
+        customItems: customPayload,
+        hasCustomItems: hasCustom,
+        productionCreated: hasCustom && status === 'approved',
         estimatedTotal: totalAmount,
         paidAmount: 0,
         adminNote: '',
+        createdAtMs,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       };
@@ -994,11 +1360,13 @@ function openCheckoutModal() {
         returnDate: PORTAL.returnDate,
         returnTime: PORTAL.returnTime,
         items: itemsPayload.map((x) => ({ itemId: x.itemId, name: x.name, qty: x.qty })),
+        customItemsProgress,
+        phoneHashes,
         adminNote: '',
+        createdAtMs,
         updatedAt: serverTimestamp()
       };
 
-      const batch = writeBatch(db);
       batch.set(bookingRef, bookingDoc);
       batch.set(slotRef, slotDoc);
 
@@ -1015,6 +1383,8 @@ function openCheckoutModal() {
       await batch.commit();
 
       PORTAL.cart = {};
+      PORTAL.customItems = [];
+      syncCustomCountPill();
       renderCatalog();
       updateCartBar();
       modal.remove();
@@ -1034,9 +1404,11 @@ function openSuccessModal(booking) {
 
   const statusText = booking.status === 'approved'
     ? 'تم تأكيد حجزك تلقائياً!'
-    : 'تم استلام طلبك وهو الآن قيد مراجعة مسؤول المركز.';
+    : (booking.hasCustomItems
+      ? 'تم استلام طلبك (متضمناً الوسائل الجديدة المطلوب تجهيزها) وهو الآن قيد مراجعة مسؤول المركز.'
+      : 'تم استلام طلبك وهو الآن قيد مراجعة مسؤول المركز.');
 
-  const waMsg = `سلام ونعمة، قمت بعمل طلب حجز في مركز أم النور:\nكود الحجز: ${booking.code}\nالاسم: ${booking.requesterName}\nالاستلام: ${booking.pickupDate} الساعة ${formatArabicTime(booking.pickupTime)}\nالإرجاع: ${booking.returnDate} الساعة ${formatArabicTime(booking.returnTime)}\nعدد الأصناف: ${booking.items.length}`;
+  const waMsg = `سلام ونعمة، قمت بعمل طلب حجز في مركز أم النور:\nكود الحجز: ${booking.code}\nالاسم: ${booking.requesterName}\nالاستلام: ${booking.pickupDate} الساعة ${formatArabicTime(booking.pickupTime)}\nالإرجاع: ${booking.returnDate} الساعة ${formatArabicTime(booking.returnTime)}\nعدد الأصناف: ${(booking.items || []).length}${booking.hasCustomItems ? `\nوسائل جديدة للتجهيز: ${booking.customItems.length}` : ''}`;
   const waUrl = PORTAL.rules.whatsappNumber ? buildWhatsAppUrl(PORTAL.rules.whatsappNumber, waMsg) : '';
 
   modal.innerHTML = `
@@ -1050,7 +1422,7 @@ function openSuccessModal(booking) {
       </div>
 
       <div class="bg-[#EBF3FF] border-2 border-dashed border-[#2563EB] rounded-2xl p-4">
-        <p class="text-[11px] font-bold text-slate-500">كود متابعة الحجز (احتفظ به)</p>
+        <p class="text-[11px] font-bold text-slate-500">كود متابعة الحجز (يمكن المتابعة به أو برقم الموبايل)</p>
         <p class="text-3xl font-black text-[#0B2A5B] tracking-wider mt-1">${escapeHtml(booking.code)}</p>
         <button id="suc-copy-code" class="mt-2 px-3 py-1 rounded-lg bg-white text-[#2563EB] text-xs font-extrabold border border-[#C5D7F5]">نسخ الكود</button>
       </div>
@@ -1082,23 +1454,83 @@ function openSuccessModal(booking) {
   modal.querySelector('#suc-close').onclick = () => modal.remove();
 }
 
-// ===================== متابعة حالة الحجز بالكود =====================
+// ===================== متابعة حالة الحجز بالكود أو برقم الخادم أو برقم أمين الأسرة =====================
+function renderTrackSlotCard(d) {
+  const meta = BOOKING_STATUS_META[d.status] || BOOKING_STATUS_META.pending;
+  const stageMap = Object.fromEntries(PRODUCTION_STAGES.map((s) => [s.key, s]));
+  const customProg = Array.isArray(d.customItemsProgress) ? d.customItemsProgress : [];
+
+  return `
+    <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2.5 text-xs">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="font-black text-[#0B2A5B] text-sm">${escapeHtml(d.code)}</span>
+        <span class="px-2.5 py-0.5 rounded-full border font-extrabold text-[11px] ${meta.badgeClass}">${meta.label}</span>
+      </div>
+      <div class="text-[11px] text-slate-700 space-y-0.5">
+        <p><strong>الاستلام:</strong> ${formatArabicDate(d.pickupDate)} ${d.pickupTime ? `(${formatArabicTime(d.pickupTime)})` : ''}</p>
+        <p><strong>الإرجاع:</strong> ${formatArabicDate(d.returnDate)} ${d.returnTime ? `(${formatArabicTime(d.returnTime)})` : ''}</p>
+      </div>
+      ${(d.items || []).length ? `
+        <div class="border-t border-slate-200 pt-2 space-y-1">
+          <p class="font-extrabold text-[#0B2A5B]">الوسائل المختارة:</p>
+          ${d.items.map((x) => `<p>• ${escapeHtml(x.name)} (× ${x.qty})</p>`).join('')}
+        </div>
+      ` : ''}
+
+      ${customProg.length ? `
+        <div class="border-t border-indigo-200 pt-2 space-y-2">
+          <p class="font-black text-indigo-900">🛠️ متابعة تجهيز الوسائل الجديدة:</p>
+          ${customProg.map((cp) => {
+            const fMeta = PRODUCTION_FINAL_META[cp.finalStatus];
+            return `
+              <div class="bg-white rounded-xl p-2.5 border border-indigo-100 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-black text-[#0B2A5B]">${escapeHtml(cp.name)} (× ${cp.qty || 1})</span>
+                  ${cp.finalStatus === 'pending_approval'
+                    ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold">بانتظار مراجعة المسؤول</span>`
+                    : (cp.finalStatus && cp.finalStatus !== 'active' && fMeta
+                      ? `<span class="px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${fMeta.badgeClass}">${fMeta.label}</span>`
+                      : '')}
+                </div>
+                ${(cp.stages || []).length ? `
+                  <div class="flex flex-wrap gap-1">
+                    ${cp.stages.map((sk) => {
+                      const sm = stageMap[sk];
+                      return sm ? `<span class="px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${sm.badgeClass}">✓ ${sm.label}</span>` : '';
+                    }).join('')}
+                  </div>
+                ` : ''}
+                ${cp.modificationNote ? `<p class="text-[11px] text-rose-700 font-bold">ملاحظة: ${escapeHtml(cp.modificationNote)}</p>` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+
+      ${d.adminNote ? `<div class="bg-[#EBF3FF] text-[#0B2A5B] p-2.5 rounded-xl font-bold">ملاحظة المركز: ${escapeHtml(d.adminNote)}</div>` : ''}
+    </div>
+  `;
+}
+
 function openTrackModal() {
   const modal = document.createElement('div');
-  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
   modal.innerHTML = `
-    <div class="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl">
+    <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
-        <h3 class="font-black text-base">متابعة حالة الحجز</h3>
-        <button class="tr-close p-1 rounded-lg hover:bg-white/15">✕</button>
+        <div>
+          <h3 class="font-black text-base">متابعة حالة الحجز والتجهيز</h3>
+          <p class="text-[11px] text-[#C5D7F5]">ابحث بكود الحجز أو برقم موبايل الخادم أو أمين الأسرة</p>
+        </div>
+        <button type="button" class="tr-close p-1 rounded-lg hover:bg-white/15">✕</button>
       </div>
-      <div class="p-5 space-y-4">
+      <div class="p-5 overflow-y-auto space-y-4 flex-1">
         <form id="track-form" class="flex gap-2">
-          <input id="track-code-input" type="text" required placeholder="اكتب كود الحجز (مثال: ON-4821)"
-            class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black uppercase" />
-          <button type="submit" class="px-4 py-2.5 rounded-xl bg-[#2563EB] text-white text-xs font-extrabold">بحث</button>
+          <input id="track-code-input" type="text" required placeholder="كود الحجز (ON-4821) أو رقم الموبايل (01xxxxxxxxx)"
+            class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-black" />
+          <button type="submit" class="px-4 py-2.5 rounded-xl bg-[#2563EB] text-white text-xs font-extrabold shrink-0">بحث</button>
         </form>
-        <div id="track-result"></div>
+        <div id="track-result" class="space-y-3"></div>
       </div>
     </div>
   `;
@@ -1107,34 +1539,52 @@ function openTrackModal() {
 
   modal.querySelector('#track-form').onsubmit = async (e) => {
     e.preventDefault();
-    const raw = normalizeDigits(modal.querySelector('#track-code-input').value).trim().toUpperCase();
-    const code = raw.startsWith('ON-') ? raw : `ON-${raw.replace(/[^0-9]/g, '')}`;
+    const raw = normalizeDigits(modal.querySelector('#track-code-input').value).trim();
     const resEl = modal.querySelector('#track-result');
     resEl.innerHTML = `<p class="text-center text-xs text-slate-400 py-4">جاري البحث...</p>`;
 
     try {
+      // البحث برقم الموبايل (خادم أو أمين الأسرة) -> الحجوزات النشطة + آخر 5 حجوزات سابقة
+      if (isValidEgyptianPhone(raw)) {
+        const phoneHash = await hashPhoneForTracking(raw);
+        const snap = await getDocs(query(collection(db, 'bookingSlots'), where('phoneHashes', 'array-contains', phoneHash)));
+        if (snap.empty) {
+          resEl.innerHTML = `<div class="bg-red-50 text-red-700 p-4 rounded-2xl text-xs font-bold text-center">لا توجد حجوزات مسجلة لهذا الرقم (${escapeHtml(raw)}).</div>`;
+          return;
+        }
+        const all = snap.docs
+          .map((x) => x.data())
+          .sort((a, b) => (b.createdAtMs || b.updatedAt?.seconds * 1000 || 0) - (a.createdAtMs || a.updatedAt?.seconds * 1000 || 0));
+
+        const activeList = all.filter((x) => ACTIVE_BOOKING_STATUSES.has(x.status));
+        const pastList = all.filter((x) => !ACTIVE_BOOKING_STATUSES.has(x.status)).slice(0, 5);
+
+        resEl.innerHTML = `
+          ${activeList.length ? `
+            <div class="space-y-2">
+              <p class="text-xs font-black text-[#0B2A5B]">الحجوزات الحالية (${activeList.length}):</p>
+              ${activeList.map(renderTrackSlotCard).join('')}
+            </div>
+          ` : ''}
+          ${pastList.length ? `
+            <div class="space-y-2 pt-2">
+              <p class="text-xs font-black text-slate-600">آخر الحجوزات السابقة (حتى 5 حجوزات):</p>
+              ${pastList.map(renderTrackSlotCard).join('')}
+            </div>
+          ` : ''}
+        `;
+        return;
+      }
+
+      // البحث بكود الحجز
+      const upper = raw.toUpperCase();
+      const code = upper.startsWith('ON-') ? upper : `ON-${upper.replace(/[^0-9]/g, '')}`;
       const snap = await getDocs(query(collection(db, 'bookingSlots'), where('code', '==', code)));
       if (snap.empty) {
         resEl.innerHTML = `<div class="bg-red-50 text-red-700 p-4 rounded-2xl text-xs font-bold text-center">لم يتم العثور على حجز بهذا الكود (${escapeHtml(code)}).</div>`;
         return;
       }
-      const d = snap.docs[0].data();
-      const meta = BOOKING_STATUS_META[d.status] || BOOKING_STATUS_META.pending;
-      resEl.innerHTML = `
-        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2.5 text-xs">
-          <div class="flex items-center justify-between">
-            <span class="font-black text-[#0B2A5B] text-base">${escapeHtml(d.code)}</span>
-            <span class="px-2.5 py-1 rounded-full border font-extrabold ${meta.badgeClass}">${meta.label}</span>
-          </div>
-          <p><strong>الاستلام:</strong> ${formatArabicDate(d.pickupDate)} ${d.pickupTime ? `(${formatArabicTime(d.pickupTime)})` : ''}</p>
-          <p><strong>الإرجاع:</strong> ${formatArabicDate(d.returnDate)} ${d.returnTime ? `(${formatArabicTime(d.returnTime)})` : ''}</p>
-          <div class="border-t border-slate-200 pt-2 space-y-1">
-            <p class="font-extrabold text-[#0B2A5B]">الأصناف المطلوبة:</p>
-            ${(d.items || []).map((x) => `<p>• ${escapeHtml(x.name)} (× ${x.qty})</p>`).join('')}
-          </div>
-          ${d.adminNote ? `<div class="bg-[#EBF3FF] text-[#0B2A5B] p-2.5 rounded-xl font-bold">ملاحظة المركز: ${escapeHtml(d.adminNote)}</div>` : ''}
-        </div>
-      `;
+      resEl.innerHTML = renderTrackSlotCard(snap.docs[0].data());
     } catch {
       resEl.innerHTML = `<div class="bg-red-50 text-red-700 p-3 rounded-xl text-xs font-bold text-center">حدث خطأ أثناء البحث.</div>`;
     }

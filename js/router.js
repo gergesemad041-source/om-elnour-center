@@ -11,6 +11,8 @@ const ROUTE_META = {
   home: { title: 'الرئيسية', parent: null },
   inventory: { title: 'المحتويات', parent: 'home' },
   bookings: { title: 'الحجوزات', parent: 'home' },
+  maintenance: { title: 'الصيانة', parent: 'home' },
+  production: { title: 'تجهيز وسائل جديدة', parent: 'home' },
   tracking: { title: 'متابعة الخدام', parent: 'home' },
   quiz: { title: 'المسابقة', parent: 'home' },
   treasury: { title: 'الصندوق', parent: 'home' },

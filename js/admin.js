@@ -75,6 +75,8 @@ export function renderSuperAdminView(container) {
             ${[
               ['inventory', 'المحتويات'],
               ['bookings', 'الحجوزات'],
+              ['maintenance', 'الصيانة'],
+              ['production', 'تجهيز وسائل جديدة'],
               ['tracking', 'متابعة الخدام'],
               ['quiz', 'المسابقة'],
               ['treasury', 'الصندوق (قريباً)']

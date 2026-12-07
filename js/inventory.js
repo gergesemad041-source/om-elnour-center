@@ -14,6 +14,9 @@ import {
   hasPerm,
   escapeHtml,
   normalizeArabic,
+  normalizeCode,
+  findDuplicateCodeItem,
+  generateNextUniqueCode,
   compressImageFile,
   formatBytes,
   requireOnline,
@@ -497,6 +500,13 @@ function openCategoryModal(existingCat) {
     const name = modal.querySelector('#cat-name').value.trim();
     const color = modal.querySelector('input[name="cat-color"]:checked')?.value || '#2563EB';
     if (!name) return;
+    const dupCat = INV_STATE.categories.find(
+      (c) => c.id !== existingCat?.id && normalizeArabic(c.name) === normalizeArabic(name)
+    );
+    if (dupCat) {
+      showToast(`اسم القسم "${name}" موجود بالفعل، اختر اسماً مختلفاً.`, 'error');
+      return;
+    }
 
     try {
       if (existingCat) {
@@ -518,7 +528,7 @@ function openItemModal(existingItem) {
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
 
-  const autoCode = existingItem?.code || `IT-${String(INV_STATE.items.length + 1).padStart(3, '0')}`;
+  const autoCode = existingItem?.code || generateNextUniqueCode(INV_STATE.items, 'IT');
   let currentImage = existingItem?.image || '';
   const canAiTag = hasPerm('inventory', 'aiTag') && APP_STATE.systemConfig.aiEnabled !== false;
 
@@ -540,9 +550,14 @@ function openItemModal(existingItem) {
           <div class="flex-1 text-center sm:text-right space-y-2">
             <p class="text-xs font-extrabold text-[#0B2A5B]">صورة العنصر (تُضغط تلقائياً بأعلى جودة وأقل مساحة)</p>
             <div class="flex flex-wrap justify-center sm:justify-start gap-2">
-              <label class="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5">
-                <i data-lucide="upload" class="w-3.5 h-3.5"></i>
-                اختيار / تصوير صورة
+              <label class="px-3.5 py-2 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 shadow-xs">
+                <i data-lucide="camera" class="w-3.5 h-3.5"></i>
+                تصوير بالكاميرا
+                <input id="it-cam-input" type="file" accept="image/*" capture="environment" class="hidden" />
+              </label>
+              <label class="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 shadow-xs">
+                <i data-lucide="image" class="w-3.5 h-3.5"></i>
+                اختيار من المعرض
                 <input id="it-img-input" type="file" accept="image/*" class="hidden" />
               </label>
               <button type="button" id="it-img-clear" class="${currentImage ? '' : 'hidden'} px-3 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold">
@@ -561,9 +576,10 @@ function openItemModal(existingItem) {
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-bold" />
           </div>
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">الكود</label>
-            <input id="it-code" type="text" value="${escapeHtml(autoCode)}"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-bold" />
+            <label class="block text-xs font-bold text-slate-700 mb-1">الكود (فريد غير مكرر) *</label>
+            <input id="it-code" type="text" required value="${escapeHtml(autoCode)}"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-black uppercase" />
+            <p id="it-code-err" class="hidden text-[11px] text-red-600 font-extrabold mt-1"></p>
           </div>
         </div>
 
@@ -665,13 +681,43 @@ function openItemModal(existingItem) {
 
   modal.querySelectorAll('.it-close').forEach((b) => (b.onclick = () => modal.remove()));
 
-  // ضغط الصورة فور اختيارها
+  // فحص فوري لمنع تكرار الكود أثناء الكتابة
+  const codeInp = modal.querySelector('#it-code');
+  const codeErr = modal.querySelector('#it-code-err');
+  const saveBtnRef = modal.querySelector('#it-save-btn');
+  const checkCodeUnique = () => {
+    const val = codeInp.value.trim();
+    if (!val) {
+      codeErr.textContent = 'برجاء إدخال كود للصنف.';
+      codeErr.classList.remove('hidden');
+      codeInp.classList.add('border-red-500', 'bg-red-50');
+      saveBtnRef.disabled = true;
+      return false;
+    }
+    const dup = findDuplicateCodeItem(val, INV_STATE.items, existingItem?.id || null);
+    if (dup) {
+      codeErr.textContent = `هذا الكود مستخدم بالفعل في عنصر: "${dup.name}"`;
+      codeErr.classList.remove('hidden');
+      codeInp.classList.add('border-red-500', 'bg-red-50');
+      saveBtnRef.disabled = true;
+      return false;
+    }
+    codeErr.classList.add('hidden');
+    codeInp.classList.remove('border-red-500', 'bg-red-50');
+    saveBtnRef.disabled = false;
+    return true;
+  };
+  codeInp.addEventListener('input', checkCodeUnique);
+  checkCodeUnique();
+
+  // ضغط الصورة فور التصوير أو الاختيار من المعرض
+  const camInput = modal.querySelector('#it-cam-input');
   const imgInput = modal.querySelector('#it-img-input');
   const imgPreview = modal.querySelector('#it-img-preview');
   const imgClear = modal.querySelector('#it-img-clear');
   const imgStats = modal.querySelector('#it-img-stats');
 
-  imgInput.addEventListener('change', async (e) => {
+  const onSelectImage = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     imgStats.textContent = 'جاري ضغط الصورة تلقائياً...';
@@ -685,10 +731,13 @@ function openItemModal(existingItem) {
       imgStats.textContent = '';
       showToast(err.message || 'تعذر ضغط الصورة.', 'error');
     }
-  });
+  };
+  camInput.addEventListener('change', onSelectImage);
+  imgInput.addEventListener('change', onSelectImage);
 
   imgClear.onclick = () => {
     currentImage = '';
+    camInput.value = '';
     imgInput.value = '';
     imgPreview.innerHTML = `<i data-lucide="camera" class="w-8 h-8 text-[#0B2A5B]/40"></i>`;
     imgClear.classList.add('hidden');
@@ -730,6 +779,10 @@ function openItemModal(existingItem) {
   modal.querySelector('#item-form').onsubmit = async (e) => {
     e.preventDefault();
     if (!requireOnline()) return;
+    if (!checkCodeUnique()) {
+      showToast('لا يمكن الحفظ لأن الكود مكرر — اختر كوداً غير مستخدم.', 'error');
+      return;
+    }
 
     const saveBtn = modal.querySelector('#it-save-btn');
     saveBtn.disabled = true;
@@ -747,7 +800,7 @@ function openItemModal(existingItem) {
 
     const payload = {
       name: modal.querySelector('#it-name').value.trim(),
-      code: modal.querySelector('#it-code').value.trim() || autoCode,
+      code: normalizeCode(modal.querySelector('#it-code').value) || autoCode,
       categoryId: modal.querySelector('#it-cat').value,
       quantity,
       maintenanceQty: maint,
@@ -824,6 +877,7 @@ function openMaintenanceModal(item) {
   modal.querySelector('#maint-form').onsubmit = async (e) => {
     e.preventDefault();
     if (!requireOnline()) return;
+    const oldMaint = Number(item.maintenanceQty || 0);
     const mQty = Math.max(0, Math.min(qty, Number(modal.querySelector('#m-qty').value || 0)));
     const mNote = modal.querySelector('#m-note').value.trim();
     await updateDoc(doc(db, 'inventory', item.id), {
@@ -831,7 +885,24 @@ function openMaintenanceModal(item) {
       maintenanceNote: mQty > 0 ? mNote : '',
       updatedAt: serverTimestamp()
     });
-    showToast('تم تحديث حالة الصيانة.', 'success');
+    const delta = mQty - oldMaint;
+    if (delta !== 0) {
+      await addDoc(collection(db, 'maintenanceLogs'), {
+        itemId: item.id,
+        itemCode: item.code || '',
+        itemName: item.name || '',
+        action: delta > 0 ? 'entered' : 'repaired',
+        qty: Math.abs(delta),
+        remainingQuantity: qty,
+        remainingMaintQty: mQty,
+        performedBy: APP_STATE.profile?.name || '',
+        recordedBy: APP_STATE.profile?.name || '',
+        note: mNote || (delta > 0 ? 'تحويل للصيانة من قسم المحتويات' : 'فك صيانة من قسم المحتويات'),
+        source: 'inventory',
+        createdAt: serverTimestamp()
+      }).catch(() => {});
+    }
+    showToast('تم تحديث حالة الصيانة وتسميعها في قسم الصيانة.', 'success');
     modal.remove();
   };
 }
@@ -960,6 +1031,10 @@ function openCustomFieldsModal() {
       const inp = modal.querySelector('#cf-new-label');
       const label = inp.value.trim();
       if (!label) return;
+      if (fields.some((f) => normalizeArabic(f.label) === normalizeArabic(label))) {
+        showToast('اسم الخانة المخصصة مكرر بالفعل.', 'error');
+        return;
+      }
       const key = 'cf_' + Date.now().toString(36) + '_' + Math.floor(Math.random() * 99);
       fields.push({ key, label, showInBooking: true });
       renderModalBody();

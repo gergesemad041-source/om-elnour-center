@@ -49,10 +49,12 @@ service cloud.firestore {
       allow write: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
     }
 
-    // قواعد ومواعيد وشروط الحجز (المنفصلة لكنيستنا والكنائس التانية)
+    // قواعد ومواعيد وشروط الحجز وأسماء الاجتماعات وسياسات الحجز
     match /system/bookingRules {
       allow read: if true;
-      allow write: if hasUserPerm('bookings', 'manageRules');
+      allow write: if hasUserPerm('bookings', 'manageRules')
+        || hasUserPerm('bookings', 'manageServices')
+        || hasUserPerm('bookings', 'manageBookingPolicies');
     }
 
     // حسابات المستخدمين
@@ -60,7 +62,10 @@ service cloud.firestore {
       allow read: if isSuperAdmin()
         || (isSignedIn() && request.auth.uid == uid)
         || (isActiveManager() && resource.data.role == 'servant')
-        || ((hasUserPerm('tracking', 'view') || hasUserPerm('tracking', 'edit'))
+        || ((hasUserPerm('tracking', 'view')
+            || hasUserPerm('tracking', 'edit')
+            || hasUserPerm('maintenance', 'resolve')
+            || hasUserPerm('maintenance', 'writeOff'))
             && resource.data.hiddenFromLists == false);
 
       allow create: if isSuperAdmin()
@@ -89,36 +94,77 @@ service cloud.firestore {
     // عناصر المحتويات
     match /inventory/{itemId} {
       allow read: if true;
-      allow create: if hasUserPerm('inventory', 'addEdit') || hasUserPerm('inventory', 'excelImport');
+      allow create: if hasUserPerm('inventory', 'addEdit')
+        || hasUserPerm('inventory', 'excelImport')
+        || hasUserPerm('production', 'finalize');
       allow update: if hasUserPerm('inventory', 'addEdit')
         || hasUserPerm('inventory', 'excelImport')
         || hasUserPerm('inventory', 'aiTag')
         || hasUserPerm('inventory', 'maintenance')
-        || hasUserPerm('bookings', 'handover');
+        || hasUserPerm('maintenance', 'resolve')
+        || hasUserPerm('maintenance', 'writeOff')
+        || hasUserPerm('bookings', 'handover')
+        || hasUserPerm('production', 'finalize');
       allow delete: if hasUserPerm('inventory', 'delete');
+    }
+
+    // سجل الصيانة والتوالف الدائم (v5.0)
+    match /maintenanceLogs/{logId} {
+      allow read: if hasUserPerm('maintenance', 'view')
+        || hasUserPerm('maintenance', 'resolve')
+        || hasUserPerm('maintenance', 'writeOff')
+        || hasUserPerm('inventory', 'maintenance');
+      allow create: if hasUserPerm('maintenance', 'resolve')
+        || hasUserPerm('maintenance', 'writeOff')
+        || hasUserPerm('inventory', 'maintenance')
+        || hasUserPerm('bookings', 'handover');
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // قسم تجهيز وسائل جديدة (v5.0)
+    match /productionOrders/{orderId} {
+      allow read: if hasUserPerm('production', 'view')
+        || hasUserPerm('production', 'create')
+        || hasUserPerm('production', 'updateStages')
+        || hasUserPerm('production', 'finalize')
+        || hasUserPerm('bookings', 'view')
+        || hasUserPerm('bookings', 'approve');
+      allow create: if hasUserPerm('production', 'create')
+        || hasUserPerm('bookings', 'approve')
+        || (request.resource.data.source == 'booking_auto' && request.resource.data.finalStatus == 'active');
+      allow update: if hasUserPerm('production', 'updateStages')
+        || hasUserPerm('production', 'finalize')
+        || hasUserPerm('bookings', 'approve');
+      allow delete: if isSuperAdmin();
     }
 
     // سجل الحجوزات الكامل
     match /bookings/{bookingId} {
-      allow create: if request.resource.data.status in ['pending', 'approved']
-        && request.resource.data.type in ['internal', 'external'];
+      allow create: if (request.resource.data.status in ['pending', 'approved']
+        && request.resource.data.type in ['internal', 'external'])
+        || hasUserPerm('production', 'finalize');
       allow read: if hasUserPerm('bookings', 'view')
         || hasUserPerm('bookings', 'approve')
         || hasUserPerm('bookings', 'editCancel')
-        || hasUserPerm('bookings', 'handover');
+        || hasUserPerm('bookings', 'handover')
+        || hasUserPerm('production', 'view')
+        || hasUserPerm('production', 'finalize');
       allow update: if hasUserPerm('bookings', 'approve')
         || hasUserPerm('bookings', 'editCancel')
-        || hasUserPerm('bookings', 'handover');
+        || hasUserPerm('bookings', 'handover')
+        || hasUserPerm('production', 'finalize');
       allow delete: if isSuperAdmin();
     }
 
-    // سجل التواريخ المحجوزة ومتابعة الحجز بالكود (بدون بيانات شخصية)
+    // سجل التواريخ المحجوزة ومتابعة الحجز بالكود أو برقم الموبايل المشفر (بدون بيانات شخصية)
     match /bookingSlots/{bookingId} {
       allow read: if true;
-      allow create: if request.resource.data.status in ['pending', 'approved'];
+      allow create: if request.resource.data.status in ['pending', 'approved', 'handed_over'];
       allow update, delete: if hasUserPerm('bookings', 'approve')
         || hasUserPerm('bookings', 'editCancel')
-        || hasUserPerm('bookings', 'handover');
+        || hasUserPerm('bookings', 'handover')
+        || hasUserPerm('production', 'updateStages')
+        || hasUserPerm('production', 'finalize');
     }
 
     // صور البطاقات الشخصية (معزولة ومحمية بصلاحية viewIds فقط)
@@ -128,9 +174,12 @@ service cloud.firestore {
       allow update, delete: if isSuperAdmin();
     }
 
-    // ===================== المرحلة 4: متابعة الخدام =====================
+    // متابعة الخدام
     match /trackingServants/{servantId} {
-      allow read: if hasUserPerm('tracking', 'view') || hasUserPerm('tracking', 'edit');
+      allow read: if hasUserPerm('tracking', 'view')
+        || hasUserPerm('tracking', 'edit')
+        || hasUserPerm('maintenance', 'resolve')
+        || hasUserPerm('maintenance', 'writeOff');
       allow write: if hasUserPerm('tracking', 'edit');
     }
 
@@ -139,7 +188,7 @@ service cloud.firestore {
       allow write: if hasUserPerm('tracking', 'edit');
     }
 
-    // ===================== المرحلة 4: المسابقة =====================
+    // المسابقة
     match /quizzes/{quizId} {
       allow read: if isActiveUser();
       allow create, update, delete: if hasUserPerm('quiz', 'manage');

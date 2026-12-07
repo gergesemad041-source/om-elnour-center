@@ -14,6 +14,7 @@ import {
   escapeHtml,
   normalizeArabic,
   normalizeDigits,
+  hashPhoneForTracking,
   requireOnline,
   showToast
 } from "./state.js";
@@ -87,6 +88,8 @@ export function renderBookingsView(container) {
   const externalUrl = `${origin}/book/external`;
 
   const canManageRules = hasPerm('bookings', 'manageRules');
+  const canManageServices = hasPerm('bookings', 'manageServices') || canManageRules;
+  const canManagePolicies = hasPerm('bookings', 'manageBookingPolicies') || canManageRules;
   const canCreateManual = hasPerm('bookings', 'approve') || hasPerm('bookings', 'editCancel');
 
   container.innerHTML = `
@@ -105,6 +108,18 @@ export function renderBookingsView(container) {
               <button id="bk-btn-manual" class="px-4 py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold shadow flex items-center gap-1.5">
                 <i data-lucide="plus" class="w-4 h-4"></i>
                 إضافة حجز يدوي
+              </button>
+            ` : ''}
+            ${canManageServices ? `
+              <button id="bk-btn-services" class="px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-extrabold flex items-center gap-1.5">
+                <i data-lucide="users" class="w-4 h-4"></i>
+                الاجتماعات والأسر
+              </button>
+            ` : ''}
+            ${canManagePolicies ? `
+              <button id="bk-btn-policies" class="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-extrabold flex items-center gap-1.5">
+                <i data-lucide="shield-check" class="w-4 h-4"></i>
+                سياسات الحجز
               </button>
             ` : ''}
             ${canManageRules ? `
@@ -172,6 +187,8 @@ export function renderBookingsView(container) {
     };
   });
 
+  container.querySelector('#bk-btn-services')?.addEventListener('click', () => openServicesManagerModal());
+  container.querySelector('#bk-btn-policies')?.addEventListener('click', () => openBookingPoliciesModal());
   container.querySelector('#bk-btn-rules')?.addEventListener('click', () => openBookingRulesModal());
   container.querySelector('#bk-btn-manual')?.addEventListener('click', () => openManualBookingModal());
   container.querySelector('#bk-btn-export')?.addEventListener('click', () => exportBookingsExcel(BK_STATE.bookings));
@@ -312,7 +329,8 @@ function renderBookingCards(listEl) {
     }
     if (qNorm) {
       const itemsTxt = (b.items || []).map((x) => `${x.name} ${x.code}`).join(' ');
-      const hay = normalizeArabic(`${b.code} ${b.requesterName} ${b.requesterPhone} ${b.churchName} ${b.serviceName} ${itemsTxt}`);
+      const customTxt = (b.customItems || []).map((x) => `${x.name} ${x.description}`).join(' ');
+      const hay = normalizeArabic(`${b.code} ${b.requesterName} ${b.requesterPhone} ${b.leaderName || ''} ${b.leaderPhone || ''} ${b.churchName} ${b.serviceName} ${itemsTxt} ${customTxt}`);
       if (!qNorm.split(' ').every((w) => hay.includes(w))) return false;
     }
     return true;
@@ -346,6 +364,7 @@ function renderBookingCards(listEl) {
               ${b.type === 'external' ? 'كنيسة خارجية' : 'كنيستنا'}
             </span>
             <span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${meta.badgeClass}">${meta.label}</span>
+            ${b.hasCustomItems || (b.customItems && b.customItems.length) ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">🛠️ يحتوي على وسيلة للتجهيز</span>' : ''}
             ${overdue ? '<span class="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-red-600 text-white">متأخر عن الإرجاع!</span>' : ''}
           </div>
           <div class="text-xs font-extrabold text-[#0B2A5B] flex items-center gap-1.5 flex-wrap">
@@ -359,7 +378,8 @@ function renderBookingCards(listEl) {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
           <div class="space-y-1">
             <p class="font-black text-sm text-[#0B2A5B]">${escapeHtml(b.requesterName)}</p>
-            <p class="text-slate-600 font-bold">موبايل: ${escapeHtml(b.requesterPhone)} ${b.type === 'external' ? `• ${escapeHtml(b.churchName)}` : `• ${escapeHtml(b.serviceName || '')}`}</p>
+            <p class="text-slate-600 font-bold">موبايل الخادم: ${escapeHtml(b.requesterPhone)} ${b.type === 'external' ? `• ${escapeHtml(b.churchName)}` : `• ${escapeHtml(b.serviceName || '')}`}</p>
+            ${b.leaderName || b.leaderPhone ? `<p class="text-indigo-700 font-bold">أمين الأسرة/أبونا: ${escapeHtml(b.leaderName || '—')} ${b.leaderPhone ? `(${escapeHtml(b.leaderPhone)})` : ''}</p>` : ''}
             ${b.notes ? `<p class="text-slate-500">ملاحظة: ${escapeHtml(b.notes)}</p>` : ''}
           </div>
 
@@ -370,6 +390,7 @@ function renderBookingCards(listEl) {
             </div>
             <p class="text-slate-600 line-clamp-2">
               ${(b.items || []).map((x) => `${escapeHtml(x.name)} (×${x.qty})`).join(' • ')}
+              ${(b.customItems || []).length ? `${(b.items || []).length ? ' • ' : ''}<strong class="text-indigo-700">تجهيز جديد: ${(b.customItems || []).map((x) => `${escapeHtml(x.name)} (×${x.qty})`).join('، ')}</strong>` : ''}
             </p>
           </div>
         </div>
@@ -458,21 +479,84 @@ async function handleApproveBooking(b) {
 
   try {
     const batch = writeBatch(db);
+    const customItems = Array.isArray(b.customItems) ? b.customItems : [];
+    const shouldCreateProd = customItems.length > 0 && !b.productionCreated;
+    const customProgress = [];
+
+    if (shouldCreateProd) {
+      for (let i = 0; i < customItems.length; i++) {
+        const ci = customItems[i];
+        const prodRef = doc(collection(db, 'productionOrders'));
+        batch.set(prodRef, {
+          name: ci.name,
+          qty: ci.qty || 1,
+          description: ci.description || '',
+          image: ci.image || '',
+          bookingId: b.id,
+          bookingCode: b.code || '',
+          bookingType: b.type || 'internal',
+          customIndex: ci.customIndex ?? i,
+          pickupDate: b.pickupDate || '',
+          returnDate: b.returnDate || '',
+          requesterName: b.requesterName || '',
+          requesterPhone: b.requesterPhone || '',
+          leaderName: b.leaderName || '',
+          leaderPhone: b.leaderPhone || '',
+          serviceName: b.serviceName || '',
+          churchName: b.churchName || 'كنيستنا',
+          source: 'booking_approved',
+          stages: ['buying_materials'],
+          finalStatus: 'active',
+          modificationNote: '',
+          materialsCost: 0,
+          familyPrice: 0,
+          paidAmount: 0,
+          history: [{
+            action: 'created',
+            detail: `تمت الموافقة على الحجز ${b.code} وتحويل الوسيلة لقسم تجهيز وسائل جديدة`,
+            by: APP_STATE.profile?.name || '',
+            at: new Date().toISOString()
+          }],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+        customProgress.push({
+          orderId: prodRef.id,
+          customIndex: ci.customIndex ?? i,
+          name: ci.name,
+          qty: ci.qty || 1,
+          stages: ['buying_materials'],
+          finalStatus: 'active',
+          modificationNote: ''
+        });
+      }
+    }
+
     batch.update(doc(db, 'bookings', b.id), {
       status: 'approved',
       adminNote: note.trim(),
+      productionCreated: shouldCreateProd ? true : Boolean(b.productionCreated),
       approvedBy: APP_STATE.profile?.name || '',
       approvedAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
-    batch.set(doc(db, 'bookingSlots', b.id), {
+    const slotPatch = {
       status: 'approved',
       adminNote: note.trim(),
       updatedAt: serverTimestamp()
-    }, { merge: true });
+    };
+    if (shouldCreateProd) slotPatch.customItemsProgress = customProgress;
+    batch.set(doc(db, 'bookingSlots', b.id), slotPatch, { merge: true });
+
     await batch.commit();
-    showToast(`تم قبول الحجز ${b.code} بنجاح.`, 'success');
-  } catch {
+    showToast(
+      shouldCreateProd
+        ? `تم قبول الحجز ${b.code} وتحويل ${customItems.length} وسيلة جديدة تلقائياً لقسم "تجهيز وسائل جديدة"!`
+        : `تم قبول الحجز ${b.code} بنجاح.`,
+      'success'
+    );
+  } catch (err) {
+    console.error(err);
     showToast('فشل تحديث حالة الحجز.', 'error');
   }
 }
@@ -660,6 +744,21 @@ function openReturnHandoverModal(b) {
               maintenanceNote: noteStr,
               updatedAt: serverTimestamp()
             });
+            batch.set(doc(collection(db, 'maintenanceLogs')), {
+              itemId: inv.id,
+              itemCode: inv.code || '',
+              itemName: inv.name || item.name || '',
+              action: 'entered',
+              qty: dmg,
+              remainingQuantity: Number(inv.quantity || 0),
+              remainingMaintQty: newMaint,
+              performedBy: APP_STATE.profile?.name || '',
+              recordedBy: APP_STATE.profile?.name || '',
+              note: `تلف عند الإرجاع من حجز ${b.code}${returnNote ? ': ' + returnNote : ''}`,
+              bookingCode: b.code || '',
+              source: 'booking_return',
+              createdAt: serverTimestamp()
+            });
           }
         }
       });
@@ -717,13 +816,36 @@ function openBookingDetailsModal(b) {
           <div><span class="text-slate-500 block text-[11px]">${b.type === 'external' ? 'الكنيسة' : 'الخدمة / الأسرة'}</span><strong class="text-[#0B2A5B]">${escapeHtml(b.type === 'external' ? b.churchName : b.serviceName)}</strong></div>
           <div><span class="text-slate-500 block text-[11px]">موعد الاستلام</span><strong class="text-[#0B2A5B]">${formatArabicDate(b.pickupDate)} ${b.pickupTime ? `— ${formatArabicTime(b.pickupTime)}` : ''}</strong></div>
           <div><span class="text-slate-500 block text-[11px]">موعد الإرجاع</span><strong class="text-[#0B2A5B]">${formatArabicDate(b.returnDate)} ${b.returnTime ? `— ${formatArabicTime(b.returnTime)}` : ''}</strong></div>
-          ${b.priestInfo ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">أبونا الكاهن / أمين الخدمة</span><strong>${escapeHtml(b.priestInfo)}</strong></div>` : ''}
+          ${b.leaderName || b.leaderPhone ? `
+            <div><span class="text-slate-500 block text-[11px]">${b.type === 'external' ? 'أبونا الكاهن / أمين الخدمة' : 'أمين الأسرة / الاجتماع'}</span><strong class="text-indigo-800">${escapeHtml(b.leaderName || '—')}</strong></div>
+            <div><span class="text-slate-500 block text-[11px]">موبايل الأمين / أبونا</span><strong class="text-indigo-800">${escapeHtml(b.leaderPhone || '—')}</strong></div>
+          ` : (b.priestInfo ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">أبونا الكاهن / أمين الخدمة</span><strong>${escapeHtml(b.priestInfo)}</strong></div>` : '')}
           ${b.purpose ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">الدرس / المناسبة</span><strong>${escapeHtml(b.purpose)}</strong></div>` : ''}
           ${b.notes ? `<div class="sm:col-span-2"><span class="text-slate-500 block text-[11px]">ملاحظات مقدم الطلب</span><strong>${escapeHtml(b.notes)}</strong></div>` : ''}
         </div>
 
+        ${(b.customItems || []).length ? `
+          <div class="border border-indigo-200 rounded-2xl overflow-hidden">
+            <div class="bg-indigo-100 px-4 py-2 font-black text-indigo-900 text-xs">🛠️ وسائل جديدة مطلوب تجهيزها (${b.customItems.length})</div>
+            <div class="divide-y divide-indigo-100 bg-indigo-50/40">
+              ${b.customItems.map((ci) => `
+                <div class="p-3.5 flex items-start gap-3 text-xs">
+                  ${ci.image ? `<img src="${ci.image}" class="w-16 h-16 rounded-xl object-cover border border-indigo-200 shrink-0" />` : ''}
+                  <div class="flex-1 min-w-0">
+                    <div class="flex items-center justify-between gap-2">
+                      <strong class="text-[#0B2A5B]">${escapeHtml(ci.name)}</strong>
+                      <span class="font-black text-indigo-700">× ${ci.qty || 1}</span>
+                    </div>
+                    <p class="text-slate-600 mt-1 leading-relaxed">${escapeHtml(ci.description || '')}</p>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
         <div class="border border-slate-200 rounded-2xl overflow-hidden">
-          <div class="bg-[#EBF3FF] px-4 py-2 font-black text-[#0B2A5B] text-xs">الأصناف المطلوبة</div>
+          <div class="bg-[#EBF3FF] px-4 py-2 font-black text-[#0B2A5B] text-xs">الأصناف المطلوبة من المخزون</div>
           <div class="divide-y divide-slate-100">
             ${(b.items || []).map((x) => `
               <div class="px-4 py-2.5 flex items-center justify-between text-xs">
@@ -933,6 +1055,16 @@ function openManualBookingModal() {
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">اسم أمين الأسرة / أبونا</label>
+            <input id="mb-leader-name" type="text" placeholder="اختياري" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">رقم موبايل الأمين / أبونا</label>
+            <input id="mb-leader-phone" type="tel" placeholder="01xxxxxxxxx" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">الخدمة / اسم الكنيسة</label>
             <input id="mb-org" type="text" placeholder="ابتدائي / كنيسة ..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold" />
           </div>
@@ -1005,7 +1137,18 @@ function openManualBookingModal() {
 
     const code = generateBookingCode();
     const org = modal.querySelector('#mb-org').value.trim();
+    const reqPhone = normalizeDigits(modal.querySelector('#mb-phone').value);
+    const leaderName = modal.querySelector('#mb-leader-name').value.trim();
+    const leaderPhone = normalizeDigits(modal.querySelector('#mb-leader-phone').value);
     const estimatedTotal = chosen.reduce((s, x) => s + x.unitPrice * x.qty, 0);
+
+    const phoneHashes = [];
+    const h1 = await hashPhoneForTracking(reqPhone);
+    if (h1) phoneHashes.push(h1);
+    if (leaderPhone) {
+      const h2 = await hashPhoneForTracking(leaderPhone);
+      if (h2 && !phoneHashes.includes(h2)) phoneHashes.push(h2);
+    }
 
     try {
       const ref = doc(collection(db, 'bookings'));
@@ -1013,23 +1156,32 @@ function openManualBookingModal() {
       batch.set(ref, {
         code, type, status, pickupDate, pickupTime, returnDate, returnTime, days,
         requesterName: modal.querySelector('#mb-name').value.trim(),
-        requesterPhone: normalizeDigits(modal.querySelector('#mb-phone').value),
+        requesterPhone: reqPhone,
+        leaderName,
+        leaderPhone,
         serviceName: type === 'internal' ? org : '',
         churchName: type === 'external' ? (org || 'كنيسة خارجية') : 'كنيستنا',
         notes: modal.querySelector('#mb-note').value.trim(),
         hasIdImage: false,
         items: chosen,
+        customItems: [],
+        hasCustomItems: false,
         estimatedTotal,
         paidAmount: 0,
         adminNote: 'حجز يدوي من لوحة المركز',
         createdBy: APP_STATE.profile?.name || '',
+        createdAtMs: Date.now(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
       batch.set(doc(db, 'bookingSlots', ref.id), {
         bookingId: ref.id, code, type, status, pickupDate, pickupTime, returnDate, returnTime,
         items: chosen.map((x) => ({ itemId: x.itemId, name: x.name, qty: x.qty })),
-        adminNote: '', updatedAt: serverTimestamp()
+        customItemsProgress: [],
+        phoneHashes,
+        adminNote: '',
+        createdAtMs: Date.now(),
+        updatedAt: serverTimestamp()
       });
       await batch.commit();
       showToast(`تم تسجيل الحجز اليدوي بنجاح (${code}).`, 'success');
@@ -1496,14 +1648,17 @@ function exportBookingsExcel(list) {
     'كود الحجز': b.code || '',
     'النوع': b.type === 'external' ? 'كنيسة خارجية' : 'كنيستنا',
     'الحالة': BOOKING_STATUS_META[b.status]?.label || b.status,
-    'الاسم': b.requesterName || '',
-    'الموبايل': b.requesterPhone || '',
+    'اسم الخادم': b.requesterName || '',
+    'موبايل الخادم': b.requesterPhone || '',
+    'أمين الأسرة / أبونا': b.leaderName || '',
+    'موبايل الأمين': b.leaderPhone || '',
     'الكنيسة / الخدمة': b.type === 'external' ? (b.churchName || '') : (b.serviceName || ''),
     'تاريخ الاستلام': b.pickupDate || '',
     'وقت الاستلام': b.pickupTime ? formatArabicTime(b.pickupTime) : '',
     'تاريخ الإرجاع': b.returnDate || '',
     'وقت الإرجاع': b.returnTime ? formatArabicTime(b.returnTime) : '',
     'الأصناف': (b.items || []).map((x) => `${x.name} (×${x.qty})`).join(' | '),
+    'وسائل جديدة للتجهيز': (b.customItems || []).map((x) => `${x.name} (×${x.qty})`).join(' | '),
     'التقديري': b.estimatedTotal ?? 0,
     'المدفوع': b.paidAmount ?? 0,
     'ملاحظات': [b.notes, b.adminNote, b.handoverNote, b.returnNote].filter(Boolean).join(' / ')
@@ -1515,4 +1670,209 @@ function exportBookingsExcel(list) {
   window.XLSX.utils.book_append_sheet(wb, ws, 'الحجوزات');
   window.XLSX.writeFile(wb, `حجوزات_مركز_ام_النور_${getTodayISO()}.xlsx`);
   showToast(`تم تصدير ${rows.length} حجز إلى إكسيل.`, 'success');
+}
+
+
+// ===================== نافذة مستقلة لإدارة أسماء الاجتماعات والأسر (مع منع التكرار + ترتيب) =====================
+function openServicesManagerModal() {
+  const r = mergeBookingRules(BK_STATE.rules);
+  const services = Array.isArray(r.internalServices) ? [...r.internalServices] : [...DEFAULT_BOOKING_RULES.internalServices];
+
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4';
+
+  function paint() {
+    modal.innerHTML = `
+      <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-indigo-200">
+        <div class="px-5 py-4 bg-indigo-700 text-white flex items-center justify-between">
+          <div>
+            <h3 class="font-black text-base">إدارة أسماء الاجتماعات والأسر</h3>
+            <p class="text-[11px] text-indigo-100">تظهر هذه القائمة فوراً في لينك حجز كنيستنا</p>
+          </div>
+          <button type="button" class="sm-close p-1 rounded-lg hover:bg-white/15">✕</button>
+        </div>
+
+        <div class="p-5 overflow-y-auto space-y-4 flex-1">
+          <div class="flex gap-2">
+            <input id="sm-new-inp" type="text" placeholder="اكتب اسم الاجتماع أو الأسرة الجديدة..."
+              class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-bold outline-none focus:border-indigo-600" />
+            <button type="button" id="sm-add-btn" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shrink-0">+ إضافة</button>
+          </div>
+
+          <div class="space-y-2">
+            ${services.length ? services.map((s, idx) => `
+              <div class="flex items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+                <span class="text-xs sm:text-sm font-black text-[#0B2A5B] truncate flex-1">${idx + 1}. ${escapeHtml(s)}</span>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button type="button" data-sm-up="${idx}" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-white border border-slate-200 text-xs font-bold disabled:opacity-30">▲</button>
+                  <button type="button" data-sm-dn="${idx}" ${idx === services.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg bg-white border border-slate-200 text-xs font-bold disabled:opacity-30">▼</button>
+                  <button type="button" data-sm-edit="${idx}" class="px-2.5 py-1 rounded-lg bg-[#EBF3FF] text-[#0B2A5B] text-xs font-bold">تعديل</button>
+                  <button type="button" data-sm-del="${idx}" class="px-2.5 py-1 rounded-lg bg-red-50 text-red-600 text-xs font-bold">حذف</button>
+                </div>
+              </div>
+            `).join('') : `<p class="text-center text-xs text-slate-400 py-6">لا توجد اجتماعات مسجلة.</p>`}
+          </div>
+        </div>
+
+        <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+          <button type="button" class="sm-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
+          <button type="button" id="sm-save-btn" class="px-6 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-black shadow">حفظ القائمة</button>
+        </div>
+      </div>
+    `;
+
+    modal.querySelectorAll('.sm-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+    const addService = () => {
+      const inp = modal.querySelector('#sm-new-inp');
+      const val = inp.value.trim();
+      if (!val) return;
+      if (services.some((x) => normalizeArabic(x) === normalizeArabic(val))) {
+        showToast(`اسم الاجتماع "${val}" موجود بالفعل!`, 'error');
+        return;
+      }
+      services.push(val);
+      paint();
+    };
+    modal.querySelector('#sm-add-btn').onclick = addService;
+    modal.querySelector('#sm-new-inp').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); addService(); }
+    });
+
+    modal.querySelectorAll('[data-sm-up]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.smUp);
+        if (i > 0) { [services[i - 1], services[i]] = [services[i], services[i - 1]]; paint(); }
+      };
+    });
+    modal.querySelectorAll('[data-sm-dn]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.smDn);
+        if (i < services.length - 1) { [services[i + 1], services[i]] = [services[i], services[i + 1]]; paint(); }
+      };
+    });
+    modal.querySelectorAll('[data-sm-edit]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.smEdit);
+        const nv = prompt('تعديل اسم الاجتماع / الأسرة:', services[i]);
+        if (nv === null || !nv.trim()) return;
+        const clean = nv.trim();
+        if (services.some((x, idx) => idx !== i && normalizeArabic(x) === normalizeArabic(clean))) {
+          showToast('هذا الاسم مكرر بالفعل في القائمة!', 'error');
+          return;
+        }
+        services[i] = clean;
+        paint();
+      };
+    });
+    modal.querySelectorAll('[data-sm-del]').forEach((b) => {
+      b.onclick = () => {
+        services.splice(Number(b.dataset.smDel), 1);
+        paint();
+      };
+    });
+    modal.querySelector('#sm-save-btn').onclick = async () => {
+      if (!requireOnline()) return;
+      if (!services.length) { showToast('أضف اجتماعاً واحداً على الأقل.', 'error'); return; }
+      try {
+        await setDoc(doc(db, 'system', 'bookingRules'), {
+          internalServices: services,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+        showToast('تم حفظ قائمة الاجتماعات والأسر وتحديثها لحظياً في لينك الحجز!', 'success');
+        modal.remove();
+      } catch {
+        showToast('تعذر الحفظ — تأكد من نشر قواعد Firestore وصلاحيتك.', 'error');
+      }
+    };
+  }
+
+  document.body.appendChild(modal);
+  paint();
+}
+
+// ===================== نافذة سياسات الحجز (أمين الأسرة + طلب وسيلة غير موجودة + التأكيد التلقائي/بالمراجعة) =====================
+function openBookingPoliciesModal() {
+  const r = mergeBookingRules(BK_STATE.rules);
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-amber-200">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-black text-base">سياسات وخيارات بوابات الحجز</h3>
+          <p class="text-[11px] text-[#C5D7F5]">التحكم في بيانات أمين الأسرة وطلب الوسائل الجديدة والموافقة عليها</p>
+        </div>
+        <button type="button" class="bp-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+
+      <form id="bp-form" class="p-5 overflow-y-auto space-y-3 flex-1">
+        <label class="flex items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200 cursor-pointer">
+          <div>
+            <p class="text-xs font-black text-[#0B2A5B]">إجبارية اسم ورقم أمين الأسرة (لينك كنيستنا)</p>
+            <p class="text-[11px] text-slate-500">الافتراضي: مفعّل (إجباري). عند القفل يصبح اختيارياً.</p>
+          </div>
+          <span class="toggle-switch"><input id="bp-req-lin" type="checkbox" ${r.requireLeaderInternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+        </label>
+
+        <label class="flex items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200 cursor-pointer">
+          <div>
+            <p class="text-xs font-black text-[#0B2A5B]">إجبارية اسم ورقم أبونا / أمين الخدمة (الكنائس التانية)</p>
+            <p class="text-[11px] text-slate-500">الافتراضي: مفعّل (إجباري). عند القفل يصبح اختيارياً.</p>
+          </div>
+          <span class="toggle-switch"><input id="bp-req-lext" type="checkbox" ${r.requireLeaderExternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+        </label>
+
+        <label class="flex items-center justify-between gap-3 bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200 cursor-pointer">
+          <div>
+            <p class="text-xs font-black text-indigo-950">إتاحة خانة "طلب وسيلة غير موجودة" (لينك كنيستنا)</p>
+            <p class="text-[11px] text-slate-600">تسمح للأسر بطلب تجهيز وسائل جديدة غير موجودة بالمخزون.</p>
+          </div>
+          <span class="toggle-switch"><input id="bp-cust-in" type="checkbox" ${r.allowCustomItemsInternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+        </label>
+
+        <label class="flex items-center justify-between gap-3 bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200 cursor-pointer">
+          <div>
+            <p class="text-xs font-black text-indigo-950">إتاحة خانة "طلب وسيلة غير موجودة" (الكنائس التانية)</p>
+            <p class="text-[11px] text-slate-600">تسمح للكنائس الأخرى بطلب تجهيز وسائل جديدة.</p>
+          </div>
+          <span class="toggle-switch"><input id="bp-cust-ext" type="checkbox" ${r.allowCustomItemsExternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+        </label>
+
+        <label class="flex items-center justify-between gap-3 bg-amber-50 p-3.5 rounded-2xl border border-amber-200 cursor-pointer">
+          <div>
+            <p class="text-xs font-black text-amber-950">تأكيد طلبات الوسائل غير الموجودة تلقائياً</p>
+            <p class="text-[11px] text-amber-800">الافتراضي: مغلق (لازم المسؤول يراجعها ويأكدها). عند الفتح تتحول تلقائياً لقسم "تجهيز وسائل جديدة".</p>
+          </div>
+          <span class="toggle-switch"><input id="bp-cust-auto" type="checkbox" ${r.autoApproveCustomItems ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+        </label>
+      </form>
+
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+        <button type="button" class="bp-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
+        <button type="submit" form="bp-form" class="px-6 py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-black shadow">حفظ السياسات</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('.bp-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+  modal.querySelector('#bp-form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!requireOnline()) return;
+    try {
+      await setDoc(doc(db, 'system', 'bookingRules'), {
+        requireLeaderInternal: modal.querySelector('#bp-req-lin').checked,
+        requireLeaderExternal: modal.querySelector('#bp-req-lext').checked,
+        allowCustomItemsInternal: modal.querySelector('#bp-cust-in').checked,
+        allowCustomItemsExternal: modal.querySelector('#bp-cust-ext').checked,
+        autoApproveCustomItems: modal.querySelector('#bp-cust-auto').checked,
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+      showToast('تم حفظ سياسات الحجز وتطبيقها لحظياً على اللينكين!', 'success');
+      modal.remove();
+    } catch {
+      showToast('تعذر الحفظ — تأكد من نشر قواعد Firestore وصلاحيتك.', 'error');
+    }
+  };
 }

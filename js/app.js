@@ -9,17 +9,23 @@ import { renderInventoryView, cleanupInventoryListeners } from "./inventory.js";
 import { renderBookingsView, cleanupBookingsListeners } from "./bookings.js";
 import { renderTrackingView, cleanupTrackingListeners } from "./tracking.js";
 import { renderQuizView, cleanupQuizListeners } from "./quiz.js";
+import { renderMaintenanceView, cleanupMaintenanceListeners } from "./maintenance.js";
+import { renderProductionView, cleanupProductionListeners } from "./production.js";
 
 let deferredPrompt = null;
 let unsubPendingBadge = null;
 let unsubPendingBookingsBadge = null;
 let unsubPendingGradingBadge = null;
+let unsubMaintBadge = null;
+let unsubProdBadge = null;
 
 function cleanupAllViewListeners() {
   cleanupAdminListeners();
   cleanupSettingsListeners();
   cleanupInventoryListeners();
   cleanupBookingsListeners();
+  cleanupMaintenanceListeners();
+  cleanupProductionListeners();
   cleanupTrackingListeners();
   cleanupQuizListeners();
 }
@@ -29,6 +35,8 @@ function cleanupAllSessionListeners() {
   if (unsubPendingBadge) { unsubPendingBadge(); unsubPendingBadge = null; }
   if (unsubPendingBookingsBadge) { unsubPendingBookingsBadge(); unsubPendingBookingsBadge = null; }
   if (unsubPendingGradingBadge) { unsubPendingGradingBadge(); unsubPendingGradingBadge = null; }
+  if (unsubMaintBadge) { unsubMaintBadge(); unsubMaintBadge = null; }
+  if (unsubProdBadge) { unsubProdBadge(); unsubProdBadge = null; }
   window.__lastRenderedSig = null;
 }
 
@@ -157,6 +165,26 @@ function renderHomeGrid(container) {
       badge: APP_STATE.pendingBookingsCount
     },
     {
+      route: 'maintenance',
+      show: canSeeSection('maintenance'),
+      title: 'الصيانة',
+      desc: 'قطع تحت الصيانة والإصلاح والتوالف',
+      icon: 'wrench',
+      accent: '#EA580C',
+      bg: '#FFEDD5',
+      badge: APP_STATE.maintenancePiecesCount
+    },
+    {
+      route: 'production',
+      show: canSeeSection('production'),
+      title: 'تجهيز وسائل جديدة',
+      desc: 'طلبات التنفيذ ومراحل التجهيز والتسليم',
+      icon: 'hammer',
+      accent: '#4F46E5',
+      bg: '#E0E7FF',
+      badge: APP_STATE.activeProductionCount
+    },
+    {
       route: 'tracking',
       show: canSeeSection('tracking'),
       title: 'متابعة الخدام',
@@ -263,6 +291,8 @@ registerRoutes({
   home: renderHomeGrid,
   inventory: renderInventoryView,
   bookings: renderBookingsView,
+  maintenance: renderMaintenanceView,
+  production: renderProductionView,
   tracking: renderTrackingView,
   quiz: renderQuizView,
   treasury: renderComingSoon('الصندوق (الماليات)', 'سيتم إضافة تفاصيل الصندوق والحسابات المالية قريباً وربطها بالحجوزات.', 'قريباً'),
@@ -345,6 +375,25 @@ function syncUI() {
     const gq = query(collection(db, 'quizSubmissions'), where('fullyGraded', '==', false));
     unsubPendingGradingBadge = onSnapshot(gq, (snap) => {
       APP_STATE.pendingGradingCount = snap.size;
+      if ((window.location.hash || '#home') === '#home') renderRoute('home');
+    }, () => {});
+  }
+
+  // عداد لحظي للقطع تحت الصيانة على كارت الصيانة
+  if (canSeeSection('maintenance') && !unsubMaintBadge) {
+    unsubMaintBadge = onSnapshot(collection(db, 'inventory'), (snap) => {
+      let totalMaint = 0;
+      snap.docs.forEach((d) => { totalMaint += Math.max(0, Number(d.data().maintenanceQty || 0)); });
+      APP_STATE.maintenancePiecesCount = totalMaint;
+      if ((window.location.hash || '#home') === '#home') renderRoute('home');
+    }, () => {});
+  }
+
+  // عداد لحظي لطلبات التجهيز الجارية على كارت تجهيز وسائل جديدة
+  if (canSeeSection('production') && !unsubProdBadge) {
+    const prq = query(collection(db, 'productionOrders'), where('finalStatus', '==', 'active'));
+    unsubProdBadge = onSnapshot(prq, (snap) => {
+      APP_STATE.activeProductionCount = snap.size;
       if ((window.location.hash || '#home') === '#home') renderRoute('home');
     }, () => {});
   }

@@ -61,7 +61,28 @@ export const DEFAULT_BOOKING_RULES = {
     'يتحمل المستعير مسؤولية إصلاح أو تعويض أي قطعة تالفة أو مفقودة.'
   ].join('\n'),
 
-  whatsappNumber: ''
+  whatsappNumber: '',
+  requireLeaderInternal: true,
+  requireLeaderExternal: true,
+  allowCustomItemsInternal: true,
+  allowCustomItemsExternal: true,
+  autoApproveCustomItems: false
+};
+
+export const PRODUCTION_STAGES = [
+  { key: 'buying_materials', label: 'شراء خامات', icon: 'shopping-cart', badgeClass: 'bg-sky-100 text-sky-800 border-sky-200' },
+  { key: 'making', label: 'عمل الوسيلة', icon: 'hammer', badgeClass: 'bg-indigo-100 text-indigo-800 border-indigo-200' },
+  { key: 'inspection', label: 'المعاينة', icon: 'eye', badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' },
+  { key: 'modification', label: 'تعديل / إضافة', icon: 'edit-3', badgeClass: 'bg-rose-100 text-rose-800 border-rose-200' },
+  { key: 'ready_for_delivery', label: 'جاهز للتسليم', icon: 'package-check', badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200' }
+];
+
+export const PRODUCTION_FINAL_META = {
+  active: { label: 'قيد التجهيز', badgeClass: 'bg-blue-100 text-blue-800 border-blue-200' },
+  added_to_inventory: { label: 'تم إضافته للمحتوى (متاح للحجز)', badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  added_to_inventory_handed: { label: 'تم إضافته للمحتوى وتم التسليم للأسرة', badgeClass: 'bg-teal-100 text-teal-800 border-teal-200' },
+  delivered_permanently: { label: 'تم التسليم بشكل نهائي للأسرة', badgeClass: 'bg-violet-100 text-violet-800 border-violet-200' },
+  cancelled: { label: 'ملغي', badgeClass: 'bg-slate-200 text-slate-700 border-slate-300' }
 };
 
 export const BOOKING_STATUS_META = {
@@ -110,7 +131,12 @@ export function mergeBookingRules(raw = {}) {
     workingHoursNoteExternal: raw.workingHoursNoteExternal ?? legacyNote,
     blockedDatesExternal: Array.isArray(raw.blockedDatesExternal) ? raw.blockedDatesExternal : (Array.isArray(raw.blockedDates) ? raw.blockedDates : []),
     noticeExternal: raw.noticeExternal ?? raw.noticeBanner ?? DEFAULT_BOOKING_RULES.noticeExternal,
-    termsExternal: raw.termsExternal ?? raw.terms ?? DEFAULT_BOOKING_RULES.termsExternal
+    termsExternal: raw.termsExternal ?? raw.terms ?? DEFAULT_BOOKING_RULES.termsExternal,
+    requireLeaderInternal: raw.requireLeaderInternal !== undefined ? Boolean(raw.requireLeaderInternal) : true,
+    requireLeaderExternal: raw.requireLeaderExternal !== undefined ? Boolean(raw.requireLeaderExternal) : true,
+    allowCustomItemsInternal: raw.allowCustomItemsInternal !== undefined ? Boolean(raw.allowCustomItemsInternal) : true,
+    allowCustomItemsExternal: raw.allowCustomItemsExternal !== undefined ? Boolean(raw.allowCustomItemsExternal) : true,
+    autoApproveCustomItems: Boolean(raw.autoApproveCustomItems)
   };
 }
 

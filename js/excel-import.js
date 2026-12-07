@@ -463,8 +463,9 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
 
       // 3) فهرسة الأكواد الموجودة لاكتشاف التكرار
       const existingByCode = new Map(
-        items.filter((it) => it.code).map((it) => [normalizeArabic(it.code), it])
+        items.filter((it) => it.code).map((it) => [normalizeCode(it.code), it])
       );
+      const virtualItemsForAutoCode = [...items];
 
       let addedCount = 0;
       let updatedCount = 0;
@@ -515,7 +516,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
           }
 
           if (maintenanceQty > quantity) maintenanceQty = quantity;
-          const existing = code ? existingByCode.get(normalizeArabic(code)) : null;
+          const normCode = code ? normalizeCode(code) : '';
+          const existing = normCode ? existingByCode.get(normCode) : null;
 
           if (existing) {
             if (dupMode === 'skip') {
@@ -525,7 +527,7 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
             const ref = doc(db, 'inventory', existing.id);
             batch.set(ref, {
               name,
-              code,
+              code: normCode,
               categoryId: categoryId || existing.categoryId || '',
               quantity,
               maintenanceQty,
@@ -540,7 +542,7 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
             opsInBatch++;
           } else {
             const ref = doc(collection(db, 'inventory'));
-            const autoCode = code || `IT-${String(items.length + addedCount + 1).padStart(3, '0')}`;
+            const autoCode = normCode || generateNextUniqueCode(virtualItemsForAutoCode, 'IT');
             batch.set(ref, {
               name,
               code: autoCode,
@@ -560,7 +562,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp()
             });
-            existingByCode.set(normalizeArabic(autoCode), { id: ref.id });
+            existingByCode.set(normalizeCode(autoCode), { id: ref.id, name, code: autoCode });
+            virtualItemsForAutoCode.push({ id: ref.id, name, code: autoCode });
             addedCount++;
             opsInBatch++;
           }

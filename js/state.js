@@ -9,6 +9,8 @@ export const APP_STATE = {
     modules: {
       inventory: true,
       bookings: true,
+      maintenance: true,
+      production: true,
       tracking: true,
       quiz: true,
       treasury: true
@@ -17,10 +19,12 @@ export const APP_STATE = {
   pendingUsersCount: 0,
   pendingBookingsCount: 0,
   pendingGradingCount: 0,
+  maintenancePiecesCount: 0,
+  activeProductionCount: 0,
   isOnline: navigator.onLine
 };
 
-// خريطة كل الصلاحيات التفصيلية القابلة للفتح والقفل
+// خريطة كل الصلاحيات التفصيلية القابلة للفتح والقفل الهرمي (أدمن -> مسؤول -> خادم)
 export const PERM_GROUPS = [
   {
     key: 'inventory',
@@ -32,7 +36,30 @@ export const PERM_GROUPS = [
       { key: 'delete', label: 'حذف عناصر' },
       { key: 'excelImport', label: 'الاستيراد من شيت إكسيل' },
       { key: 'aiTag', label: 'تشغيل التصنيف الذكي' },
-      { key: 'maintenance', label: 'إدارة قطع تحت الصيانة' }
+      { key: 'maintenance', label: 'إدخال قطع تحت الصيانة من المحتويات' }
+    ]
+  },
+  {
+    key: 'maintenance',
+    title: 'الصيانة',
+    icon: 'wrench',
+    perms: [
+      { key: 'view', label: 'عرض قطع الصيانة وسجل الصيانة' },
+      { key: 'resolve', label: 'فك الصيانة (إصلاح وإرجاع للمخزون)' },
+      { key: 'writeOff', label: 'تسجيل تلف نهائي (خصم نهائي من العدد)' },
+      { key: 'export', label: 'تصدير سجل الصيانة (Excel و PDF)' }
+    ]
+  },
+  {
+    key: 'production',
+    title: 'تجهيز وسائل جديدة',
+    icon: 'hammer',
+    perms: [
+      { key: 'view', label: 'عرض طلبات تجهيز الوسائل الجديدة' },
+      { key: 'create', label: 'إضافة عمل / وسيلة جديدة يدوياً' },
+      { key: 'updateStages', label: 'تحديث المراحل وإضافة التعديلات والتكاليف' },
+      { key: 'finalize', label: 'القرار النهائي (إدراج للمحتوى أو تسليم نهائي)' },
+      { key: 'export', label: 'تصدير سجل تجهيز الوسائل (Excel و PDF)' }
     ]
   },
   {
@@ -40,12 +67,14 @@ export const PERM_GROUPS = [
     title: 'الحجوزات',
     icon: 'calendar-check-2',
     perms: [
-      { key: 'view', label: 'عرض جدول الحجوزات والتقارير' },
+      { key: 'view', label: 'عرض جدول الحجوزات والأرشيف والتقارير' },
       { key: 'approve', label: 'قبول ورفض طلبات الحجز' },
       { key: 'editCancel', label: 'تعديل وإلغاء الحجوزات' },
       { key: 'handover', label: 'تنفيذ الاستلام والتسليم والمبالغ' },
       { key: 'viewIds', label: 'الاطلاع على صور البطاقات الشخصية' },
-      { key: 'manageRules', label: 'تعديل المواعيد والشروط والتنبيهات' }
+      { key: 'manageRules', label: 'تعديل المواعيد والشروط والتنبيهات' },
+      { key: 'manageServices', label: 'إدارة أسماء الاجتماعات والأسر' },
+      { key: 'manageBookingPolicies', label: 'التحكم في سياسات الحجز (أمين الأسرة، وسيلة جديدة، والتأكيد التلقائي)' }
     ]
   },
   {
@@ -170,6 +199,7 @@ export function requireOnline() {
 
 export function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
+  if (!container) return;
   const colors = {
     success: 'bg-emerald-600 text-white',
     error: 'bg-red-600 text-white',
@@ -183,10 +213,10 @@ export function showToast(message, type = 'info') {
   setTimeout(() => {
     el.classList.add('opacity-0', '-translate-y-2');
     setTimeout(() => el.remove(), 300);
-  }, 3500);
+  }, 3600);
 }
 
-// توحيد الحروف العربية لبحث ذكي سريع (أ/إ/آ -> ا، ة -> ه، ى -> ي، إزالة التشكيل)
+// توحيد الحروف العربية لبحث ذكي سريع ومنع التكرار
 export function normalizeArabic(str = '') {
   return String(str)
     .toLowerCase()
@@ -196,6 +226,74 @@ export function normalizeArabic(str = '') {
     .replace(/ى/g, 'ي')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+// توحيد الأكواد لمنع التكرار تماماً (توحيد الأرقام + إزالة المسافات الزائدة + حروف كبيرة)
+export function normalizeCode(code = '') {
+  return normalizeDigits(String(code || ''))
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
+export function findDuplicateCodeItem(code, items = [], excludeId = null) {
+  const target = normalizeCode(code);
+  if (!target) return null;
+  return items.find((it) => it && it.id !== excludeId && normalizeCode(it.code) === target) || null;
+}
+
+export function generateNextUniqueCode(items = [], prefix = 'IT') {
+  const used = new Set(items.map((it) => normalizeCode(it.code)).filter(Boolean));
+  const rx = new RegExp(`^${prefix}-?(\\d+)$`, 'i');
+  let maxNum = 0;
+  for (const it of items) {
+    const m = normalizeCode(it.code).match(rx);
+    if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+  }
+  let candidateNum = Math.max(maxNum + 1, 1);
+  let code = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
+  while (used.has(normalizeCode(code))) {
+    candidateNum++;
+    code = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
+  }
+  return code;
+}
+
+// تشفير رقم الموبايل بـ SHA-256 للمتابعة الآمنة بدون كشف الأرقام في قاعدة البيانات العامة
+export async function hashPhoneForTracking(phone = '') {
+  const clean = normalizeDigits(phone).replace(/[^0-9]/g, '');
+  if (!clean) return '';
+  try {
+    if (window.crypto?.subtle) {
+      const data = new TextEncoder().encode(`omelnour:${clean}`);
+      const buf = await window.crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 24);
+    }
+  } catch { /* fallback below */ }
+  let h = 2166136261;
+  const s = `omelnour:${clean}`;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return 'fb_' + (h >>> 0).toString(16);
+}
+
+export function formatDateTimeAr(tsOrIso) {
+  if (!tsOrIso) return '—';
+  let dt = null;
+  if (typeof tsOrIso === 'string') dt = new Date(tsOrIso);
+  else if (typeof tsOrIso === 'number') dt = new Date(tsOrIso);
+  else if (tsOrIso?.toDate) dt = tsOrIso.toDate();
+  else if (tsOrIso?.seconds) dt = new Date(tsOrIso.seconds * 1000);
+  if (!dt || Number.isNaN(dt.getTime())) return '—';
+  try {
+    return dt.toLocaleString('ar-EG', {
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit'
+    });
+  } catch {
+    return dt.toISOString().slice(0, 16).replace('T', ' ');
+  }
 }
 
 // ضغط الصور تلقائياً على المتصفح قبل الحفظ (مجاني 100% بدون الحاجة لباقة Blaze)
@@ -233,7 +331,6 @@ export function compressImageFile(file, maxDim = 540, quality = 0.72) {
         if (!dataUrl.startsWith('data:image/webp')) {
           dataUrl = canvas.toDataURL('image/jpeg', quality);
         }
-        // إذا كان الحجم لا يزال كبيراً نقلل الجودة خطوة إضافية لضمان خفة قاعدة البيانات
         if (dataUrl.length > 140000) {
           dataUrl = canvas.toDataURL('image/jpeg', 0.55);
         }
