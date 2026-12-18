@@ -235,6 +235,78 @@ export function normalizeCode(code = '') {
     .toUpperCase();
 }
 
+// تنظيف وتوحيد بادئة القسم (حرفين إنجليزيين كحد أدنى وحتى 5 أحرف/أرقام)
+export function normalizeCodePrefix(raw = '') {
+  return normalizeDigits(String(raw || ''))
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 5);
+}
+
+export function isValidCodePrefix(raw = '') {
+  const p = normalizeCodePrefix(raw);
+  return /^[A-Z]{2}[A-Z0-9]{0,3}$/.test(p);
+}
+
+export function findDuplicatePrefixCategory(prefix, categories = [], excludeId = null) {
+  const target = normalizeCodePrefix(prefix);
+  if (!target) return null;
+  return categories.find(
+    (c) => c && c.id !== excludeId && normalizeCodePrefix(c.codePrefix || '') === target
+  ) || null;
+}
+
+// اقتراح بادئة تلقائية من حرفين إنجليزيين لأسماء الأقسام الشائعة (مع ضمان عدم التكرار)
+export function suggestCategoryPrefix(catName = '', usedPrefixes = new Set()) {
+  const normUsed = new Set(Array.from(usedPrefixes || []).map((x) => normalizeCodePrefix(x)).filter(Boolean));
+  normUsed.add('IT'); // نحتفظ بـ IT للعام/بدون قسم
+  const n = normalizeArabic(catName);
+
+  const dictionary = [
+    [/مسرح اسود|الاسود|black/, 'BS'],
+    [/مسرح/, 'TH'],
+    [/عرايس يد|عرائس يد|يد/, 'HP'],
+    [/عرايس|عرائس|دميه|دمى|puppet/, 'PP'],
+    [/ملابس|لبس|ازياء|جلباب|جلابيه|clothes/, 'CL'],
+    [/العاب|لعبه|تحدي|game/, 'GM'],
+    [/لوح وبري|لوح|وبري|flannel/, 'FB'],
+    [/ماسكات|ماسك|اقنعه|قناع|mask/, 'MK'],
+    [/مجلد مركب|مركب/, 'CF'],
+    [/مجلدات|مجلد|فولدر|folder/, 'FL'],
+    [/بوب اب|بوباب|pop/, 'PU'],
+    [/صور|بوستر|لوحات|photo|pic/, 'PH'],
+    [/كتب|كتاب|قصص|قصه|book/, 'BK'],
+    [/ماكيت|مجسم|نموذج|model/, 'MD'],
+    [/صوت|ميديا|فيديو|سماعه|audio|video/, 'AV'],
+    [/ديكور|خامات|decor/, 'DC'],
+    [/ادوات|وسائل|tool/, 'TL'],
+    [/هدايا|جوائز|gift/, 'GF'],
+    [/اطفال|حضانه|kids/, 'KD'],
+    [/كشافه|معسكر|camp/, 'CP']
+  ];
+
+  // لو الاسم فيه حرفين إنجليزيين مباشرين
+  const eng = String(catName || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (eng.length >= 2) {
+    const candidate = eng.slice(0, 2);
+    if (!normUsed.has(candidate)) return candidate;
+  }
+
+  for (const [rx, code] of dictionary) {
+    if (rx.test(n) && !normUsed.has(code)) return code;
+  }
+
+  // اقتراح حرفين متتاليين غير مستخدمين (بدءاً من رمز الكلمة أو A..Z)
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  for (let i = 0; i < letters.length; i++) {
+    for (let j = 0; j < letters.length; j++) {
+      const c = letters[i] + letters[j];
+      if (!normUsed.has(c)) return c;
+    }
+  }
+  return 'CT';
+}
+
 export function findDuplicateCodeItem(code, items = [], excludeId = null) {
   const target = normalizeCode(code);
   if (!target) return null;
@@ -242,20 +314,46 @@ export function findDuplicateCodeItem(code, items = [], excludeId = null) {
 }
 
 export function generateNextUniqueCode(items = [], prefix = 'IT') {
+  const p = normalizeCodePrefix(prefix) || 'IT';
   const used = new Set(items.map((it) => normalizeCode(it.code)).filter(Boolean));
-  const rx = new RegExp(`^${prefix}-?(\\d+)$`, 'i');
+  const rx = new RegExp(`^${p}-?(\\d+)$`, 'i');
   let maxNum = 0;
   for (const it of items) {
     const m = normalizeCode(it.code).match(rx);
     if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
   }
   let candidateNum = Math.max(maxNum + 1, 1);
-  let code = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
+  let code = `${p}-${String(candidateNum).padStart(3, '0')}`;
   while (used.has(normalizeCode(code))) {
     candidateNum++;
-    code = `${prefix}-${String(candidateNum).padStart(3, '0')}`;
+    code = `${p}-${String(candidateNum).padStart(3, '0')}`;
   }
   return code;
+}
+
+// تحويل كود الشيت لبادئة القسم تلقائياً (مثلاً "1" مع بادئة "CL" يصبح "CL-001")
+export function buildPrefixedCode(rawCode = '', prefix = 'IT', existingItems = []) {
+  const p = normalizeCodePrefix(prefix) || 'IT';
+  const clean = normalizeCode(rawCode);
+  if (!clean) return generateNextUniqueCode(existingItems, p);
+  // لو القيمة أرقام فقط (مثل 1..100 في الإكسيل) نضيف بادئة القسم تلقائياً
+  if (/^\d+$/.test(clean)) {
+    const n = parseInt(clean, 10);
+    return `${p}-${String(Math.max(0, n)).padStart(3, '0')}`;
+  }
+  // لو مكتوب بالفعل بالبادئة بدون شرطة مثل CL1 -> CL-001
+  const mNoDash = clean.match(new RegExp(`^${p}(\\d+)$`, 'i'));
+  if (mNoDash) {
+    return `${p}-${String(parseInt(mNoDash[1], 10)).padStart(3, '0')}`;
+  }
+  return clean;
+}
+
+// استخراج الرقم التسلسلي من الكود للترتيب الذكي عند إعادة الترقيم
+export function extractNumericSuffix(code = '') {
+  const norm = normalizeCode(code);
+  const m = norm.match(/(\d+)$/);
+  return m ? parseInt(m[1], 10) : Number.MAX_SAFE_INTEGER;
 }
 
 // تشفير رقم الموبايل بـ SHA-256 للمتابعة الآمنة بدون كشف الأرقام في قاعدة البيانات العامة

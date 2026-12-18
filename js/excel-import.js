@@ -12,6 +12,11 @@ import {
   normalizeArabic,
   normalizeDigits,
   normalizeCode,
+  normalizeCodePrefix,
+  isValidCodePrefix,
+  findDuplicatePrefixCategory,
+  suggestCategoryPrefix,
+  buildPrefixedCode,
   generateNextUniqueCode,
   getImagesList,
   requireOnline,
@@ -170,7 +175,7 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
           <i data-lucide="file-spreadsheet" class="w-5 h-5 text-[#C5D7F5]"></i>
           <div>
             <h3 class="font-black text-base">الاستيراد الذكي متعدد الشيتات من إكسيل</h3>
-            <p class="text-[11px] text-[#C5D7F5]">يقرأ كل الشيتات السفلية ويضبط لكل شيت قسمه وأعمدته بشكل مستقل حتى لو اختلف ترتيبها</p>
+            <p class="text-[11px] text-[#C5D7F5]">يقرأ كل الشيتات السفلية ويضبط لكل شيت قسمه وبادئة الكود الخاصة به وأعمدته بشكل مستقل</p>
           </div>
         </div>
         <button id="xl-close" class="p-1.5 rounded-lg hover:bg-white/15">✕</button>
@@ -210,7 +215,7 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
           <!-- 1) قائمة الشيتات داخل الملف -->
           <div class="space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <h4 class="font-black text-[#0B2A5B] text-sm">1. اختر الشيتات المراد استيرادها (كل شيت = قسم مستقل)</h4>
+              <div><h4 class="font-black text-[#0B2A5B] text-sm">1. اختر الشيتات المراد استيرادها وحدد بادئة الكود لكل قسم</h4><p class="text-[11px] text-slate-500 mt-0.5">لو عمود الكود فيه أرقام فقط (1..100) هتتحول تلقائياً لـ <strong dir="ltr">CL-001</strong> ببادئة الشيت، ولو اتجاهل العمود هيتولد الترقيم تلقائياً من 001.</p></div>
               <div class="flex gap-2">
                 <button type="button" id="xl-select-all" class="px-2.5 py-1 rounded-lg bg-[#EBF3FF] text-[#0B2A5B] text-[11px] font-extrabold hover:bg-[#C5D7F5]">تحديد الكل</button>
                 <button type="button" id="xl-select-none" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold hover:bg-slate-200">إلغاء الكل</button>
@@ -342,6 +347,9 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
       try {
         const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
         const catByNorm = new Map(categories.map((c) => [normalizeArabic(c.name), c]));
+        const allocatedPrefixes = new Set(
+          categories.map((c) => normalizeCodePrefix(c.codePrefix || '')).filter(Boolean)
+        );
 
         sheets = wb.SheetNames.map((sheetName) => {
           const ws = wb.Sheets[sheetName];
@@ -355,7 +363,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
               rows: [],
               mappings: {},
               selected: false,
-              categoryMode: 'sheet_name'
+              categoryMode: 'sheet_name',
+              codePrefix: ''
             };
           }
 
@@ -391,13 +400,20 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
           const hasNameMapped = Object.values(mappings).includes('name');
           const isPhotosOnlySheet = /^(صور|الصور|images|photos)$/i.test(sheetName.trim()) && !hasNameMapped;
 
+          let autoPrefix = matchedCat ? normalizeCodePrefix(matchedCat.codePrefix || '') : '';
+          if (!autoPrefix && rows.length > 0) {
+            autoPrefix = suggestCategoryPrefix(sheetName, allocatedPrefixes);
+            allocatedPrefixes.add(autoPrefix);
+          }
+
           return {
             name: sheetName,
             headers: headers.map((h) => h.label),
             rows,
             mappings,
             selected: rows.length > 0 && !isPhotosOnlySheet,
-            categoryMode: matchedCat ? `cat:${matchedCat.id}` : 'sheet_name'
+            categoryMode: matchedCat ? `cat:${matchedCat.id}` : 'sheet_name',
+            codePrefix: autoPrefix
           };
         });
 
@@ -418,25 +434,55 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
     reader.readAsArrayBuffer(file);
   }
 
+  function getSheetPrefixError(s) {
+    if (!s.selected || !s.rows.length) return '';
+    if (s.categoryMode === 'none') return '';
+    const p = normalizeCodePrefix(s.codePrefix || '');
+    if (!isValidCodePrefix(p)) return 'حرفين إنجليزيين على الأقل';
+    if (p === 'IT') return 'IT محجوز للعام';
+    const targetCatId = s.categoryMode.startsWith('cat:') ? s.categoryMode.slice(4) : null;
+    const dupCat = findDuplicatePrefixCategory(p, categories, targetCatId);
+    if (dupCat && s.categoryMode !== `cat:${dupCat.id}`) {
+      if (!(s.categoryMode === 'sheet_name' && normalizeArabic(dupCat.name) === normalizeArabic(s.name))) {
+        return `مستخدمة في: ${dupCat.name}`;
+      }
+    }
+    // تحقق من التكرار بين الشيتات المختارة
+    for (const other of sheets) {
+      if (other === s || !other.selected || !other.rows.length) continue;
+      if (other.categoryMode === 'none') continue;
+      if (s.categoryMode.startsWith('cat:') && other.categoryMode === s.categoryMode) continue;
+      if (s.categoryMode === 'sheet_name' && other.categoryMode === 'sheet_name' && normalizeArabic(s.name) === normalizeArabic(other.name)) continue;
+      if (normalizeCodePrefix(other.codePrefix || '') === p) {
+        return `مكررة مع شيت: ${other.name}`;
+      }
+    }
+    return '';
+  }
+
   function updateSummaryAndFooter() {
     const selectedSheets = sheets.filter((s) => s.selected && s.rows.length > 0);
     const totalRows = selectedSheets.reduce((sum, s) => sum + s.rows.length, 0);
+    const missingName = selectedSheets.filter((s) => !Object.values(s.mappings).includes('name'));
+    const prefixErrors = selectedSheets.map((s) => ({ s, err: getSheetPrefixError(s) })).filter((x) => x.err);
     const startBtn = modal.querySelector('#xl-start-import');
     if (startBtn) {
       startBtn.textContent = selectedSheets.length
         ? `استيراد ${totalRows} صف من ${selectedSheets.length} شيت`
         : 'اختر شيتاً واحداً على الأقل';
-      startBtn.disabled = selectedSheets.length === 0;
+      startBtn.disabled = selectedSheets.length === 0 || prefixErrors.length > 0;
     }
     const hint = modal.querySelector('#xl-footer-hint');
     if (hint) {
-      const missingName = selectedSheets.filter((s) => !Object.values(s.mappings).includes('name'));
-      if (missingName.length) {
+      if (prefixErrors.length) {
+        hint.className = 'text-xs text-red-600 font-extrabold';
+        hint.textContent = `صحح بادئة الكود في شيت "${prefixErrors[0].s.name}" (${prefixErrors[0].err}).`;
+      } else if (missingName.length) {
         hint.className = 'text-xs text-red-600 font-extrabold';
         hint.textContent = `تنبيه: اربط "اسم العنصر" في الشيت: ${missingName.map((s) => s.name).join('، ')}`;
       } else {
         hint.className = 'text-xs text-slate-500';
-        hint.textContent = 'الأقسام الجديدة ستُنشأ تلقائياً من أسماء الشيتات المحددة.';
+        hint.textContent = 'الأقسام الجديدة وبادئات الأكواد ستُحفظ تلقائياً من الشيتات المحددة.';
       }
     }
   }
@@ -476,19 +522,35 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
             </div>
           </div>
 
-          ${!isEmpty ? `
-            <div class="flex items-center gap-2 text-[11px]">
-              <span class="font-bold text-slate-500 shrink-0">القسم:</span>
-              <select data-sh-cat="${idx}" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[#0B2A5B] text-[11px]">
-                <option value="sheet_name" ${s.categoryMode === 'sheet_name' ? 'selected' : ''}>باسم الشيت: "${escapeHtml(s.name)}"</option>
-                <option value="column" ${s.categoryMode === 'column' ? 'selected' : ''}>من عمود داخل الشيت</option>
-                <option value="none" ${s.categoryMode === 'none' ? 'selected' : ''}>بدون قسم</option>
-                ${categories.map((c) => `
-                  <option value="cat:${c.id}" ${s.categoryMode === `cat:${c.id}` ? 'selected' : ''}>قسم حالي: ${escapeHtml(c.name)}</option>
-                `).join('')}
-              </select>
-            </div>
-          ` : ''}
+          ${!isEmpty ? (() => {
+            const pErr = getSheetPrefixError(s);
+            const hidePrefix = s.categoryMode === 'none';
+            const cleanP = normalizeCodePrefix(s.codePrefix || '');
+            return `
+              <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                <div class="flex items-center gap-1.5 flex-1 min-w-[160px]">
+                  <span class="font-bold text-slate-500 shrink-0">القسم:</span>
+                  <select data-sh-cat="${idx}" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[#0B2A5B] text-[11px]">
+                    <option value="sheet_name" ${s.categoryMode === 'sheet_name' ? 'selected' : ''}>باسم الشيت: "${escapeHtml(s.name)}"</option>
+                    <option value="column" ${s.categoryMode === 'column' ? 'selected' : ''}>من عمود داخل الشيت</option>
+                    <option value="none" ${s.categoryMode === 'none' ? 'selected' : ''}>بدون قسم (IT)</option>
+                    ${categories.map((c) => `
+                      <option value="cat:${c.id}" ${s.categoryMode === `cat:${c.id}` ? 'selected' : ''}>قسم حالي: ${escapeHtml(c.name)}${c.codePrefix ? ` (${escapeHtml(c.codePrefix)})` : ''}</option>
+                    `).join('')}
+                  </select>
+                </div>
+                ${!hidePrefix ? `
+                  <div class="flex items-center gap-1.5 shrink-0" title="حرفين إنجليزيين لتكويد عناصر هذا القسم (مثال: CL-001)">
+                    <span class="font-bold text-slate-500">البادئة:</span>
+                    <input type="text" maxlength="5" dir="ltr" data-sh-prefix="${idx}" value="${escapeHtml(s.codePrefix || '')}" placeholder="CL"
+                      class="w-16 px-2 py-1 rounded-lg border ${pErr ? 'border-red-500 bg-red-50 text-red-700' : 'border-slate-300 bg-white text-[#0B2A5B]'} font-black text-center uppercase tracking-wider text-[11px]" />
+                    <span class="text-[10px] font-bold text-slate-400 hidden sm:inline" dir="ltr">${isValidCodePrefix(cleanP) ? `${cleanP}-001` : 'IT-001'}</span>
+                  </div>
+                ` : ''}
+              </div>
+              ${pErr ? `<p class="text-[10px] text-red-600 font-extrabold">⚠ ${escapeHtml(pErr)}</p>` : ''}
+            `;
+          })() : ''}
         </div>
       `;
     }).join('');
@@ -514,7 +576,47 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
 
     wrap.querySelectorAll('[data-sh-cat]').forEach((sel) => {
       sel.onchange = () => {
-        sheets[Number(sel.dataset.shCat)].categoryMode = sel.value;
+        const idx = Number(sel.dataset.shCat);
+        const s = sheets[idx];
+        s.categoryMode = sel.value;
+        if (sel.value.startsWith('cat:')) {
+          const cat = categories.find((c) => c.id === sel.value.slice(4));
+          if (cat?.codePrefix) s.codePrefix = normalizeCodePrefix(cat.codePrefix);
+          else if (!s.codePrefix) {
+            const used = new Set([
+              ...categories.map((c) => c.codePrefix).filter(Boolean),
+              ...sheets.filter((o, oi) => oi !== idx).map((o) => o.codePrefix).filter(Boolean)
+            ]);
+            s.codePrefix = suggestCategoryPrefix(cat?.name || s.name, used);
+          }
+        } else if (sel.value === 'sheet_name' && !s.codePrefix) {
+          const used = new Set([
+            ...categories.map((c) => c.codePrefix).filter(Boolean),
+            ...sheets.filter((o, oi) => oi !== idx).map((o) => o.codePrefix).filter(Boolean)
+          ]);
+          s.codePrefix = suggestCategoryPrefix(s.name, used);
+        }
+        renderSheetsList();
+        updateSummaryAndFooter();
+      };
+    });
+
+    wrap.querySelectorAll('[data-sh-prefix]').forEach((inp) => {
+      inp.oninput = () => {
+        const idx = Number(inp.dataset.shPrefix);
+        const cleaned = normalizeCodePrefix(inp.value);
+        if (inp.value !== cleaned) inp.value = cleaned;
+        sheets[idx].codePrefix = cleaned;
+        updateSummaryAndFooter();
+        // تحديث خفيف لمظهر الحقل عند وجود خطأ بدون سحب التركيز
+        const pErr = getSheetPrefixError(sheets[idx]);
+        inp.classList.toggle('border-red-500', Boolean(pErr));
+        inp.classList.toggle('bg-red-50', Boolean(pErr));
+        inp.classList.toggle('text-red-700', Boolean(pErr));
+      };
+      inp.onblur = () => {
+        renderSheetsList();
+        updateSummaryAndFooter();
       };
     });
   }
@@ -706,31 +808,58 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
         await setDoc(doc(db, 'system', 'inventorySchema'), { customFields: updatedCustomFields }, { merge: true });
       }
 
-      // 2) تجهيز وإنشاء الأقسام تلقائياً
+      // 2) تجهيز وإنشاء الأقسام تلقائياً مع بادئة الكود الخاصة بكل قسم
       const catByNorm = new Map(categories.map((c) => [normalizeArabic(c.name), c.id]));
+      const catPrefixById = new Map(categories.map((c) => [c.id, normalizeCodePrefix(c.codePrefix || '')]));
+      const usedPrefixesLive = new Set(
+        categories.map((c) => normalizeCodePrefix(c.codePrefix || '')).filter(Boolean)
+      );
       const palette = ['#2563EB', '#0D9488', '#7C3AED', '#D97706', '#059669', '#DB2777', '#0B2A5B', '#DC2626'];
       let colorIdx = categories.length;
 
-      const ensureCategory = async (catName) => {
+      const ensureCategory = async (catName, preferredPrefix = '') => {
         const clean = String(catName || '').trim();
         if (!clean) return '';
         const norm = normalizeArabic(clean);
-        if (catByNorm.has(norm)) return catByNorm.get(norm);
+        const wantedP = isValidCodePrefix(preferredPrefix) ? normalizeCodePrefix(preferredPrefix) : '';
+        if (catByNorm.has(norm)) {
+          const existingId = catByNorm.get(norm);
+          const curP = catPrefixById.get(existingId) || '';
+          if (wantedP && !curP && !usedPrefixesLive.has(wantedP)) {
+            await setDoc(doc(db, 'categories', existingId), { codePrefix: wantedP, updatedAt: serverTimestamp() }, { merge: true });
+            catPrefixById.set(existingId, wantedP);
+            usedPrefixesLive.add(wantedP);
+          }
+          return existingId;
+        }
+        const finalPrefix = (wantedP && !usedPrefixesLive.has(wantedP))
+          ? wantedP
+          : suggestCategoryPrefix(clean, usedPrefixesLive);
         const ref = await addDoc(collection(db, 'categories'), {
           name: clean,
           color: palette[colorIdx++ % palette.length],
+          codePrefix: finalPrefix,
           createdAt: serverTimestamp()
         });
         catByNorm.set(norm, ref.id);
+        catPrefixById.set(ref.id, finalPrefix);
+        usedPrefixesLive.add(finalPrefix);
         return ref.id;
       };
 
       const sheetDefaultCatId = new Map();
       for (const s of selectedSheets) {
+        const sp = isValidCodePrefix(s.codePrefix) ? normalizeCodePrefix(s.codePrefix) : '';
         if (s.categoryMode === 'sheet_name') {
-          sheetDefaultCatId.set(s.name, await ensureCategory(s.name));
+          sheetDefaultCatId.set(s.name, await ensureCategory(s.name, sp));
         } else if (s.categoryMode.startsWith('cat:')) {
-          sheetDefaultCatId.set(s.name, s.categoryMode.slice(4));
+          const cid = s.categoryMode.slice(4);
+          sheetDefaultCatId.set(s.name, cid);
+          if (sp && catPrefixById.get(cid) !== sp) {
+            await setDoc(doc(db, 'categories', cid), { codePrefix: sp, updatedAt: serverTimestamp() }, { merge: true });
+            catPrefixById.set(cid, sp);
+            usedPrefixesLive.add(sp);
+          }
         } else {
           sheetDefaultCatId.set(s.name, '');
         }
@@ -809,8 +938,10 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
           }
 
           if (maintenanceQty > quantity) maintenanceQty = quantity;
-          const normCode = code ? normalizeCode(code) : '';
-          const existing = normCode ? existingByCode.get(normCode) : null;
+          const resolvedPrefix = (categoryId && catPrefixById.get(categoryId))
+            || (s.categoryMode !== 'none' && isValidCodePrefix(s.codePrefix) ? normalizeCodePrefix(s.codePrefix) : 'IT');
+          const normCode = code ? buildPrefixedCode(code, resolvedPrefix, virtualItemsForAutoCode) : '';
+          const existing = normCode ? existingByCode.get(normalizeCode(normCode)) : null;
 
           if (existing) {
             if (dupMode === 'skip') {
@@ -839,7 +970,7 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
             opsInBatch++;
           } else {
             const ref = doc(collection(db, 'inventory'));
-            const autoCode = normCode || generateNextUniqueCode(virtualItemsForAutoCode, 'IT');
+            const autoCode = normCode || generateNextUniqueCode(virtualItemsForAutoCode, resolvedPrefix);
             const imgs = imageUrl ? [imageUrl] : [];
             batch.set(ref, {
               name,

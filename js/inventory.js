@@ -5,6 +5,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  writeBatch,
   onSnapshot,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
@@ -15,6 +16,11 @@ import {
   escapeHtml,
   normalizeArabic,
   normalizeCode,
+  normalizeCodePrefix,
+  isValidCodePrefix,
+  findDuplicatePrefixCategory,
+  suggestCategoryPrefix,
+  extractNumericSuffix,
   findDuplicateCodeItem,
   generateNextUniqueCode,
   getImagesList,
@@ -258,9 +264,10 @@ function renderStatsAndCategories(container) {
           <button data-cat-id="${c.id}" class="px-3 py-2 text-xs font-extrabold flex items-center gap-1.5">
             <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${escapeHtml(c.color || '#2563EB')}"></span>
             <span>${escapeHtml(c.name)}</span>
+            ${c.codePrefix ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-black tracking-wider ${active ? 'bg-white/25 text-white' : 'bg-[#EBF3FF] text-[#0B2A5B]'}">${escapeHtml(c.codePrefix)}</span>` : ''}
             <span class="px-1.5 py-0.5 rounded-full text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}">${cnt}</span>
           </button>
-          ${canAddEdit ? `<button data-edit-cat="${c.id}" class="px-1.5 py-2 opacity-70 hover:opacity-100" title="تعديل القسم"><i data-lucide="pencil" class="w-3 h-3"></i></button>` : ''}
+          ${canAddEdit ? `<button data-edit-cat="${c.id}" class="px-1.5 py-2 opacity-70 hover:opacity-100" title="خصائص القسم وبادئة الكود وإعادة الترقيم"><i data-lucide="pencil" class="w-3 h-3"></i></button>` : ''}
           ${canDelete ? `<button data-del-cat="${c.id}" class="pl-2 pr-1 py-2 opacity-70 hover:opacity-100 hover:text-red-400" title="حذف القسم"><i data-lucide="trash-2" class="w-3 h-3"></i></button>` : ''}
         </div>
       `;
@@ -459,25 +466,126 @@ function renderItemsGrid(container) {
   if (window.lucide) window.lucide.createIcons();
 }
 
-// ===================== نافذة إضافة/تعديل قسم =====================
+// ===================== نافذة خصائص القسم (الاسم + اللون + بادئة الكود + إعادة الترقيم) =====================
+function sortItemsForRenumber(list, orderMode = 'current_code') {
+  const copy = [...list];
+  if (orderMode === 'name_asc') {
+    copy.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
+  } else {
+    copy.sort((a, b) => {
+      const na = extractNumericSuffix(a.code || '');
+      const nb = extractNumericSuffix(b.code || '');
+      if (na !== nb) return na - nb;
+      return (a.name || '').localeCompare(b.name || '', 'ar');
+    });
+  }
+  return copy;
+}
+
+function buildRenumberPlan(catItems, allItems, targetPrefix, orderMode = 'current_code', catId = null) {
+  const p = normalizeCodePrefix(targetPrefix);
+  if (!isValidCodePrefix(p) || !catItems.length) return [];
+  const otherUsed = new Set(
+    allItems
+      .filter((it) => it && it.categoryId !== catId)
+      .map((it) => normalizeCode(it.code))
+      .filter(Boolean)
+  );
+  const sorted = sortItemsForRenumber(catItems, orderMode);
+  const usedInBatch = new Set();
+  let seq = 1;
+  return sorted.map((it) => {
+    let candidate = `${p}-${String(seq).padStart(3, '0')}`;
+    while (otherUsed.has(normalizeCode(candidate)) || usedInBatch.has(normalizeCode(candidate))) {
+      seq++;
+      candidate = `${p}-${String(seq).padStart(3, '0')}`;
+    }
+    usedInBatch.add(normalizeCode(candidate));
+    seq++;
+    return {
+      id: it.id,
+      name: it.name || '',
+      oldCode: it.code || '—',
+      newCode: candidate
+    };
+  });
+}
+
 function openCategoryModal(existingCat) {
   const modal = document.createElement('div');
-  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4';
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
   const selectedColor = existingCat?.color || CAT_COLORS[INV_STATE.categories.length % CAT_COLORS.length];
+  const usedPrefixes = new Set(
+    INV_STATE.categories
+      .filter((c) => c.id !== existingCat?.id)
+      .map((c) => normalizeCodePrefix(c.codePrefix || ''))
+      .filter(Boolean)
+  );
+  const originalPrefix = normalizeCodePrefix(existingCat?.codePrefix || '');
+  const initialPrefix = existingCat
+    ? (originalPrefix || suggestCategoryPrefix(existingCat.name || '', usedPrefixes))
+    : '';
+  const catItems = existingCat ? INV_STATE.items.filter((it) => it.categoryId === existingCat.id) : [];
 
   modal.innerHTML = `
-    <div class="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl">
-      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
-        <h3 class="font-black text-base">${existingCat ? 'تعديل القسم' : 'إضافة قسم جديد'}</h3>
-        <button class="cat-close p-1 rounded-lg hover:bg-white/15">✕</button>
-      </div>
-      <form id="cat-form" class="p-5 space-y-4">
+    <div class="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between shrink-0">
         <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1.5">اسم القسم</label>
+          <h3 class="font-black text-base">${existingCat ? 'خصائص القسم وبادئة الكود' : 'إضافة قسم جديد'}</h3>
+          <p class="text-[11px] text-[#C5D7F5]">يمكنك تحديد بادئة من حرفين إنجليزيين لتكويد عناصر القسم تلقائياً</p>
+        </div>
+        <button type="button" class="cat-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+      <form id="cat-form" class="p-5 overflow-y-auto space-y-4 flex-1">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1.5">اسم القسم *</label>
           <input id="cat-name" type="text" required value="${escapeHtml(existingCat?.name || '')}"
-            placeholder="مثال: عرايس، ملابس، أدوات مسرح، ألعاب..."
+            placeholder="مثال: عرايس، ملابس، المسرح الأسود، ألعاب..."
             class="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-bold" />
         </div>
+
+        <div class="bg-[#EBF3FF]/55 border border-[#C5D7F5] rounded-2xl p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <label class="text-xs font-black text-[#0B2A5B]">بادئة كود القسم (حرفين إنجليزيين أو أكثر) *</label>
+            <button type="button" id="cat-prefix-suggest" class="text-[11px] font-extrabold text-[#2563EB] hover:underline">اقتراح تلقائي</button>
+          </div>
+          <div class="flex items-center gap-3">
+            <input id="cat-prefix" type="text" required maxlength="5" dir="ltr" value="${escapeHtml(initialPrefix)}"
+              placeholder="CL"
+              class="w-28 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white focus:border-[#2563EB] outline-none text-base font-black text-center uppercase tracking-widest text-[#0B2A5B]" />
+            <div class="text-xs text-slate-600 leading-snug flex-1">
+              <span class="block font-bold text-[#0B2A5B]">شكل الأكواد:</span>
+              <span id="cat-prefix-preview" class="font-black text-[#2563EB]" dir="ltr">—</span>
+            </div>
+          </div>
+          <p id="cat-prefix-err" class="hidden text-[11px] text-red-600 font-extrabold"></p>
+          <p class="text-[10px] text-slate-500 font-semibold">تبدأ بحرفين إنجليزيين مثل: <strong>CL</strong> (ملابس)، <strong>BS</strong> (مسرح أسود)، <strong>GM</strong> (ألعاب)، وحتى 5 أحرف أو أرقام.</p>
+        </div>
+
+        ${existingCat && catItems.length > 0 ? `
+          <div class="bg-amber-50/75 border border-amber-200 rounded-2xl p-3.5 space-y-2.5">
+            <label class="flex items-start gap-2.5 cursor-pointer">
+              <input id="cat-renumber" type="checkbox" ${!originalPrefix ? 'checked' : ''} class="w-4 h-4 mt-0.5 accent-amber-600 shrink-0" />
+              <div class="text-xs">
+                <strong class="block text-amber-950">إعادة ترقيم جميع عناصر هذا القسم تلقائياً (${catItems.length} عنصر)</strong>
+                <span class="text-amber-800/90 text-[11px]">سيتم تحديث أكواد كل عناصر القسم لتبدأ بالبادئة الجديدة بالتسلسل (001، 002، ...).</span>
+              </div>
+            </label>
+
+            <div id="cat-renumber-opts" class="${!originalPrefix ? '' : 'hidden'} space-y-2 pt-1">
+              <div>
+                <label class="block text-[11px] font-bold text-amber-900 mb-1">ترتيب إعادة الترقيم:</label>
+                <select id="cat-renumber-order" class="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-bold text-[#0B2A5B]">
+                  <option value="current_code">حسب ترتيب الأكواد/الأرقام الحالية</option>
+                  <option value="name_asc">حسب الترتيب الأبجدي لأسماء العناصر</option>
+                </select>
+              </div>
+              <div id="cat-renumber-preview" class="bg-white/90 border border-amber-200/80 rounded-xl p-2.5 text-[11px] space-y-1 text-slate-700"></div>
+              <p class="text-[10px] text-amber-900/80">الحجوزات القديمة تظل مرتبطة بالعنصر عبر معرّفه الداخلي ولن تتعطل، بينما تتحدث الأكواد الجديدة في المخزون والصيانة واللينكات فوراً.</p>
+            </div>
+          </div>
+        ` : ''}
+
         <div>
           <label class="block text-xs font-bold text-slate-700 mb-2">لون مميز للقسم</label>
           <div class="flex flex-wrap gap-2.5">
@@ -489,22 +597,129 @@ function openCategoryModal(existingCat) {
             `).join('')}
           </div>
         </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="cat-close px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">إلغاء</button>
-          <button type="submit" class="px-6 py-2 rounded-xl bg-[#0B2A5B] text-white text-xs font-extrabold">حفظ القسم</button>
-        </div>
       </form>
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2 shrink-0">
+        <button type="button" class="cat-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
+        <button type="submit" form="cat-form" id="cat-save-btn" class="px-6 py-2 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold shadow">حفظ القسم</button>
+      </div>
     </div>
   `;
   document.body.appendChild(modal);
 
   modal.querySelectorAll('.cat-close').forEach((b) => (b.onclick = () => modal.remove()));
+
+  const nameInp = modal.querySelector('#cat-name');
+  const prefixInp = modal.querySelector('#cat-prefix');
+  const prefixErr = modal.querySelector('#cat-prefix-err');
+  const prefixPrev = modal.querySelector('#cat-prefix-preview');
+  const saveBtn = modal.querySelector('#cat-save-btn');
+  const renumChk = modal.querySelector('#cat-renumber');
+  const renumOpts = modal.querySelector('#cat-renumber-opts');
+  const renumOrder = modal.querySelector('#cat-renumber-order');
+  const renumPrev = modal.querySelector('#cat-renumber-preview');
+
+  let prefixTouched = Boolean(existingCat);
+
+  const refreshRenumberPreview = () => {
+    if (!renumChk || !renumOpts || !renumPrev) return;
+    renumOpts.classList.toggle('hidden', !renumChk.checked);
+    if (!renumChk.checked) return;
+    const p = normalizeCodePrefix(prefixInp.value);
+    if (!isValidCodePrefix(p)) {
+      renumPrev.innerHTML = `<span class="text-slate-400">أدخل بادئة صحيحة لعرض معاينة الترقيم.</span>`;
+      return;
+    }
+    const plan = buildRenumberPlan(catItems, INV_STATE.items, p, renumOrder?.value || 'current_code', existingCat?.id);
+    const sample = plan.slice(0, 4);
+    renumPrev.innerHTML = `
+      <p class="font-black text-[#0B2A5B] mb-1">معاينة الترقيم الجديد:</p>
+      ${sample.map((s) => `<div class="flex items-center justify-between gap-2"><span class="truncate">${escapeHtml(s.name)}</span><span class="shrink-0 font-black" dir="ltr"><span class="text-slate-400 line-through">${escapeHtml(s.oldCode)}</span> → <span class="text-emerald-700">${escapeHtml(s.newCode)}</span></span></div>`).join('')}
+      ${plan.length > 4 ? `<p class="text-[10px] text-slate-500 pt-0.5">+ ${plan.length - 4} عناصر أخرى بالتسلسل...</p>` : ''}
+    `;
+  };
+
+  const validatePrefix = (autoToggleRenumber = false) => {
+    const cleaned = normalizeCodePrefix(prefixInp.value);
+    if (prefixInp.value !== cleaned) prefixInp.value = cleaned;
+
+    if (!cleaned) {
+      prefixPrev.textContent = '—';
+      prefixErr.textContent = 'أدخل بادئة من حرفين إنجليزيين على الأقل (مثال: CL).';
+      prefixErr.classList.remove('hidden');
+      prefixInp.classList.add('border-red-500', 'bg-red-50');
+      saveBtn.disabled = true;
+      refreshRenumberPreview();
+      return false;
+    }
+    if (!isValidCodePrefix(cleaned)) {
+      prefixPrev.textContent = `${cleaned}-001`;
+      prefixErr.textContent = 'البادئة يجب أن تبدأ بحرفين إنجليزيين على الأقل (A-Z)، مثل: CL أو BS أو GM1.';
+      prefixErr.classList.remove('hidden');
+      prefixInp.classList.add('border-red-500', 'bg-red-50');
+      saveBtn.disabled = true;
+      refreshRenumberPreview();
+      return false;
+    }
+    const dupCat = findDuplicatePrefixCategory(cleaned, INV_STATE.categories, existingCat?.id || null);
+    if (dupCat) {
+      prefixPrev.textContent = `${cleaned}-001`;
+      prefixErr.textContent = `البادئة "${cleaned}" مستخدمة بالفعل في قسم: "${dupCat.name}"`;
+      prefixErr.classList.remove('hidden');
+      prefixInp.classList.add('border-red-500', 'bg-red-50');
+      saveBtn.disabled = true;
+      refreshRenumberPreview();
+      return false;
+    }
+    if (cleaned === 'IT') {
+      prefixPrev.textContent = `IT-001`;
+      prefixErr.textContent = 'البادئة "IT" محجوزة للترقيم العام (بدون قسم) — اختر بادئة أخرى مثل: CL أو PP.';
+      prefixErr.classList.remove('hidden');
+      prefixInp.classList.add('border-red-500', 'bg-red-50');
+      saveBtn.disabled = true;
+      refreshRenumberPreview();
+      return false;
+    }
+
+    prefixPrev.textContent = `${cleaned}-001 , ${cleaned}-002 , ${cleaned}-003`;
+    prefixErr.classList.add('hidden');
+    prefixInp.classList.remove('border-red-500', 'bg-red-50');
+    saveBtn.disabled = false;
+
+    if (autoToggleRenumber && renumChk && cleaned !== originalPrefix) {
+      renumChk.checked = true;
+    }
+    refreshRenumberPreview();
+    return true;
+  };
+
+  nameInp.addEventListener('input', () => {
+    if (!existingCat && !prefixTouched && nameInp.value.trim().length >= 2) {
+      prefixInp.value = suggestCategoryPrefix(nameInp.value.trim(), usedPrefixes);
+      validatePrefix(false);
+    }
+  });
+  prefixInp.addEventListener('input', () => {
+    prefixTouched = true;
+    validatePrefix(true);
+  });
+  modal.querySelector('#cat-prefix-suggest').onclick = () => {
+    prefixTouched = false;
+    prefixInp.value = suggestCategoryPrefix(nameInp.value.trim() || 'CAT', usedPrefixes);
+    validatePrefix(true);
+  };
+  renumChk?.addEventListener('change', refreshRenumberPreview);
+  renumOrder?.addEventListener('change', refreshRenumberPreview);
+
+  if (existingCat) validatePrefix(false);
+
   modal.querySelector('#cat-form').onsubmit = async (e) => {
     e.preventDefault();
     if (!requireOnline()) return;
-    const name = modal.querySelector('#cat-name').value.trim();
+    const name = nameInp.value.trim();
     const color = modal.querySelector('input[name="cat-color"]:checked')?.value || '#2563EB';
-    if (!name) return;
+    const codePrefix = normalizeCodePrefix(prefixInp.value);
+    if (!name || !validatePrefix(false)) return;
+
     const dupCat = INV_STATE.categories.find(
       (c) => c.id !== existingCat?.id && normalizeArabic(c.name) === normalizeArabic(name)
     );
@@ -513,17 +728,51 @@ function openCategoryModal(existingCat) {
       return;
     }
 
+    const shouldRenumber = Boolean(existingCat && catItems.length > 0 && renumChk?.checked);
+    saveBtn.disabled = true;
+    saveBtn.textContent = shouldRenumber ? 'جاري الحفظ وإعادة الترقيم...' : 'جاري الحفظ...';
+
     try {
       if (existingCat) {
-        await updateDoc(doc(db, 'categories', existingCat.id), { name, color });
-        showToast('تم تعديل القسم.', 'success');
+        await updateDoc(doc(db, 'categories', existingCat.id), {
+          name,
+          color,
+          codePrefix,
+          updatedAt: serverTimestamp()
+        });
+
+        if (shouldRenumber) {
+          const plan = buildRenumberPlan(catItems, INV_STATE.items, codePrefix, renumOrder?.value || 'current_code', existingCat.id);
+          const CHUNK = 200;
+          for (let i = 0; i < plan.length; i += CHUNK) {
+            const batch = writeBatch(db);
+            for (const entry of plan.slice(i, i + CHUNK)) {
+              batch.update(doc(db, 'inventory', entry.id), {
+                code: entry.newCode,
+                updatedAt: serverTimestamp()
+              });
+            }
+            await batch.commit();
+          }
+          showToast(`تم حفظ خصائص "${name}" (${codePrefix}) وإعادة ترقيم ${plan.length} عنصر بنجاح!`, 'success');
+        } else {
+          showToast(`تم حفظ خصائص قسم "${name}" (${codePrefix}).`, 'success');
+        }
       } else {
-        await addDoc(collection(db, 'categories'), { name, color, createdAt: serverTimestamp() });
-        showToast('تم إضافة القسم بنجاح.', 'success');
+        await addDoc(collection(db, 'categories'), {
+          name,
+          color,
+          codePrefix,
+          createdAt: serverTimestamp()
+        });
+        showToast(`تم إضافة قسم "${name}" ببادئة (${codePrefix}) بنجاح.`, 'success');
       }
       modal.remove();
-    } catch {
-      showToast('فشل حفظ القسم.', 'error');
+    } catch (err) {
+      console.error(err);
+      showToast('فشل حفظ خصائص القسم — تأكد من الاتصال وصلاحياتك.', 'error');
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'حفظ القسم';
     }
   };
 }
@@ -533,7 +782,12 @@ function openItemModal(existingItem) {
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
 
-  const autoCode = existingItem?.code || generateNextUniqueCode(INV_STATE.items, 'IT');
+  const getCatPrefix = (catId) => {
+    const c = INV_STATE.categories.find((x) => x.id === catId);
+    return normalizeCodePrefix(c?.codePrefix || '') || 'IT';
+  };
+  const initialCatId = existingItem?.categoryId ?? (INV_STATE.selectedCatId !== 'all' ? INV_STATE.selectedCatId : '');
+  const autoCode = existingItem?.code || generateNextUniqueCode(INV_STATE.items, getCatPrefix(initialCatId));
   let currentImages = getImagesList(existingItem);
   const canAiTag = hasPerm('inventory', 'aiTag') && APP_STATE.systemConfig.aiEnabled !== false;
 
@@ -557,8 +811,12 @@ function openItemModal(existingItem) {
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">الكود (فريد غير مكرر) *</label>
-            <input id="it-code" type="text" required value="${escapeHtml(autoCode)}"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-black uppercase" />
+            <div class="flex gap-1.5">
+              <input id="it-code" type="text" required dir="ltr" value="${escapeHtml(autoCode)}"
+                class="flex-1 min-w-0 px-3 py-2.5 rounded-xl border border-slate-200 focus:border-[#2563EB] outline-none text-sm font-black uppercase" />
+              <button type="button" id="it-code-regen" title="توليد كود تلقائي حسب بادئة القسم"
+                class="px-2.5 rounded-xl bg-[#EBF3FF] hover:bg-[#C5D7F5] text-[#0B2A5B] text-xs font-black shrink-0">↻</button>
+            </div>
             <p id="it-code-err" class="hidden text-[11px] text-red-600 font-extrabold mt-1"></p>
           </div>
         </div>
@@ -569,7 +827,7 @@ function openItemModal(existingItem) {
             <select id="it-cat" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">
               <option value="">بدون قسم</option>
               ${INV_STATE.categories.map((c) => `
-                <option value="${c.id}" ${existingItem?.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>
+                <option value="${c.id}" ${initialCatId === c.id ? 'selected' : ''}>${escapeHtml(c.name)}${c.codePrefix ? ` (${escapeHtml(c.codePrefix)})` : ''}</option>
               `).join('')}
             </select>
           </div>
@@ -687,7 +945,24 @@ function openItemModal(existingItem) {
     saveBtnRef.disabled = false;
     return true;
   };
-  codeInp.addEventListener('input', checkCodeUnique);
+  let codeManuallyEdited = Boolean(existingItem);
+  const catSel = modal.querySelector('#it-cat');
+  const regenCodeForCat = () => {
+    const prefix = getCatPrefix(catSel.value);
+    codeInp.value = generateNextUniqueCode(INV_STATE.items, prefix);
+    checkCodeUnique();
+  };
+  catSel.addEventListener('change', () => {
+    if (!codeManuallyEdited) regenCodeForCat();
+  });
+  modal.querySelector('#it-code-regen').onclick = () => {
+    codeManuallyEdited = false;
+    regenCodeForCat();
+  };
+  codeInp.addEventListener('input', () => {
+    codeManuallyEdited = true;
+    checkCodeUnique();
+  });
   checkCodeUnique();
 
   const uploader = mountMultiImageUploader(modal.querySelector('#it-multi-img-mount'), {

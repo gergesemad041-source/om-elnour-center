@@ -16,6 +16,7 @@ import {
   normalizeArabic,
   normalizeDigits,
   normalizeCode,
+  normalizeCodePrefix,
   findDuplicateCodeItem,
   generateNextUniqueCode,
   getImagesList,
@@ -619,7 +620,10 @@ function openAddToInventoryModal(order) {
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">الكود (غير مكرر) *</label>
-            <input id="pi-code" type="text" required value="${escapeHtml(autoCode)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black uppercase" />
+            <div class="flex gap-1.5">
+              <input id="pi-code" type="text" required dir="ltr" value="${escapeHtml(autoCode)}" class="flex-1 min-w-0 px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-black uppercase" />
+              <button type="button" id="pi-code-regen" title="توليد كود حسب بادئة القسم" class="px-2.5 rounded-xl bg-[#EBF3FF] hover:bg-[#C5D7F5] text-[#0B2A5B] text-xs font-black shrink-0">↻</button>
+            </div>
             <p id="pi-code-err" class="hidden text-[11px] text-red-600 font-extrabold mt-1"></p>
           </div>
         </div>
@@ -629,7 +633,7 @@ function openAddToInventoryModal(order) {
             <label class="block text-xs font-bold text-slate-700 mb-1">القسم</label>
             <select id="pi-cat" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">
               <option value="">بدون قسم</option>
-              ${PROD_STATE.categories.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('')}
+              ${PROD_STATE.categories.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}${c.codePrefix ? ` (${escapeHtml(c.codePrefix)})` : ''}</option>`).join('')}
             </select>
           </div>
           <div>
@@ -699,7 +703,19 @@ function openAddToInventoryModal(order) {
     saveBtn.disabled = false;
     return true;
   };
-  codeInp.oninput = validateCode;
+  let piCodeManual = false;
+  const piCatSel = modal.querySelector('#pi-cat');
+  const getPiCatPrefix = (cid) => {
+    const c = PROD_STATE.categories.find((x) => x.id === cid);
+    return normalizeCodePrefix(c?.codePrefix || '') || 'IT';
+  };
+  const regenPiCode = () => {
+    codeInp.value = generateNextUniqueCode(PROD_STATE.items, getPiCatPrefix(piCatSel.value));
+    validateCode();
+  };
+  piCatSel.onchange = () => { if (!piCodeManual) regenPiCode(); };
+  modal.querySelector('#pi-code-regen').onclick = () => { piCodeManual = false; regenPiCode(); };
+  codeInp.oninput = () => { piCodeManual = true; validateCode(); };
   validateCode();
 
   const piUploader = mountMultiImageUploader(modal.querySelector('#pi-multi-img-mount'), {
