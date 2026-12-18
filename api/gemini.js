@@ -4,7 +4,7 @@ const memoryCache = new Map();
 async function callGeminiAPI(apiKey, parts) {
 const models = [
   process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-  'gemini-2.5-flash'
+  'gemini-3.5-flash-lite'
 ];
 
   let lastError = null;
