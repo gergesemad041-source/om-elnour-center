@@ -7,26 +7,39 @@ import {
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { db } from "./firebase-config.js";
-import { escapeHtml, normalizeArabic, normalizeDigits, requireOnline, showToast } from "./state.js";
+import {
+  escapeHtml,
+  normalizeArabic,
+  normalizeDigits,
+  normalizeCode,
+  generateNextUniqueCode,
+  getImagesList,
+  requireOnline,
+  showToast
+} from "./state.js";
 
 const BASE_FIELD_OPTIONS = [
   { value: 'name', label: 'اسم العنصر (مطلوب)' },
   { value: 'code', label: 'الكود / الرمز' },
-  { value: 'category', label: 'القسم / التصنيف' },
+  { value: 'category', label: 'القسم / التصنيف (من عمود)' },
   { value: 'quantity', label: 'العدد / الكمية' },
   { value: 'maintenanceQty', label: 'عدد تحت الصيانة' },
   { value: 'price', label: 'السعر (لكنيستنا)' },
   { value: 'externalPrice', label: 'السعر (الكنائس التانية)' },
   { value: 'description', label: 'الوصف / التفاصيل' },
-  { value: 'tags', label: 'كلمات مفتاحية (مفصولة بفاصلة)' }
+  { value: 'tags', label: 'كلمات مفتاحية (مفصولة بفاصلة)' },
+  { value: 'imageUrl', label: 'رابط صورة (URL إن وجد)' }
 ];
 
-// ربط ذكي تلقائي لأسماء الأعمدة الشائعة بالعربي والإنجليزي
+// ربط ذكي تلقائي لأسماء الأعمدة الشائعة بالعربي والإنجليزي (يعمل لكل شيت بشكل مستقل)
 function guessColumnMapping(header, existingCustomFields = []) {
   const h = normalizeArabic(header);
   if (!h) return 'ignore';
 
-  // مطابقة خانة مخصصة موجودة بالفعل
+  // تجاهل أعمدة الترقيم التسلسلي والصور المدمجة تلقائياً لمنع تضارب الأكواد أو إنشاء خانات مخصصة فارغة
+  if (/^(مسلسل|ترتيب|م|رقم|#|\.|no|sn|s\.n|index)$/.test(h)) return 'ignore';
+  if (/(صوره|صور|image|photo|pic|picture)/.test(h)) return 'ignore';
+
   const matchedCustom = existingCustomFields.find(
     (cf) => normalizeArabic(cf.label) === h || normalizeArabic(cf.key) === h
   );
@@ -42,7 +55,6 @@ function guessColumnMapping(header, existingCustomFields = []) {
   if (/(وصف|تفاصيل|بيان|ملاحظات|شرح|desc|note)/.test(h)) return 'description';
   if (/(كلمات|وسوم|تاج|بحث|tags|keywords)/.test(h)) return 'tags';
 
-  // أي عمود إضافي غير معروف يُقترح تلقائياً كخانة مخصصة جديدة!
   return '__new_custom__';
 }
 
@@ -125,6 +137,7 @@ export function exportInventoryToExcel(items, categories, customFields = []) {
       'المتاح': Math.max(0, (it.quantity ?? 0) - (it.maintenanceQty ?? 0)),
       'السعر لكنيستنا': it.price ?? 0,
       'السعر للكنائس التانية': it.externalPrice ?? 0,
+      'عدد الصور': getImagesList(it).length,
       'الوصف': it.description || '',
       'الكلمات المفتاحية': (it.tags || []).join('، ')
     };
@@ -149,27 +162,27 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
 
   const modal = document.createElement('div');
   modal.id = 'excel-import-modal';
-  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4';
   modal.innerHTML = `
-    <div class="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-[#C5D7F5]">
-      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between">
+    <div class="bg-white rounded-3xl max-w-5xl w-full max-h-[93vh] flex flex-col overflow-hidden shadow-2xl border border-[#C5D7F5]">
+      <div class="px-5 py-4 bg-[#0B2A5B] text-white flex items-center justify-between shrink-0">
         <div class="flex items-center gap-2.5">
           <i data-lucide="file-spreadsheet" class="w-5 h-5 text-[#C5D7F5]"></i>
           <div>
-            <h3 class="font-black text-base">الاستيراد الذكي من شيت إكسيل</h3>
-            <p class="text-[11px] text-[#C5D7F5]">سحب وإفلات + ربط تلقائي للأعمدة + إضافة خانات مخصصة</p>
+            <h3 class="font-black text-base">الاستيراد الذكي متعدد الشيتات من إكسيل</h3>
+            <p class="text-[11px] text-[#C5D7F5]">يقرأ كل الشيتات السفلية ويضبط لكل شيت قسمه وأعمدته بشكل مستقل حتى لو اختلف ترتيبها</p>
           </div>
         </div>
         <button id="xl-close" class="p-1.5 rounded-lg hover:bg-white/15">✕</button>
       </div>
 
-      <div id="xl-body" class="p-5 overflow-y-auto space-y-5 flex-1">
+      <div id="xl-body" class="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
         <!-- الخطوة 1: سحب وإفلات الملف -->
         <div id="xl-step-upload" class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3 bg-[#EBF3FF] border border-[#C5D7F5] rounded-2xl p-4">
             <div class="text-xs text-[#0B2A5B]">
-              <p class="font-extrabold">تقدر ترفع شيت الإكسيل بتاعك مباشرة بأي ترتيب للأعمدة!</p>
-              <p class="text-slate-600 mt-0.5">أو حمّل النموذج الجاهز لو لسه هتجهّز الشيت من الأول.</p>
+              <p class="font-extrabold">ارفع ملف الإكسيل بتاعك كما هو حتى لو مقسّم لشيتات كتير من تحت!</p>
+              <p class="text-slate-600 mt-0.5">هتقدر تختار الشيتات اللي عايز تستوردها، وتخلي اسم كل شيت يتسجل كـ "قسم"، وتربط أعمدة كل شيت لوحده.</p>
             </div>
             <button id="xl-btn-template" class="px-4 py-2 rounded-xl bg-white border border-[#0B2A5B]/20 text-[#0B2A5B] text-xs font-extrabold hover:bg-[#0B2A5B] hover:text-white transition flex items-center gap-1.5">
               <i data-lucide="download" class="w-4 h-4"></i>
@@ -183,25 +196,57 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
               <i data-lucide="upload-cloud" class="w-8 h-8"></i>
             </div>
             <p class="font-black text-[#0B2A5B] text-base">اسحب ملف الإكسيل وأفلته هنا</p>
-            <p class="text-xs text-slate-500 mt-1">أو اضغط لاختيار ملف من جهازك (يدعم .xlsx و .xls و .csv)</p>
+            <p class="text-xs text-slate-500 mt-1">أو اضغط لاختيار ملف من جهازك (يدعم .xlsx و .xls و .csv وملفات متعددة الشيتات)</p>
           </div>
         </div>
 
-        <!-- الخطوة 2: ربط الأعمدة والمعاينة -->
+        <!-- الخطوة 2: اختيار الشيتات + ربط أعمدة كل شيت + المعاينة -->
         <div id="xl-step-map" class="hidden space-y-5">
           <div class="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3">
             <div class="text-xs text-emerald-900 font-bold" id="xl-file-summary"></div>
             <button id="xl-btn-change-file" class="text-xs font-extrabold text-[#2563EB] hover:underline">اختيار ملف آخر</button>
           </div>
 
-          <div>
-            <h4 class="font-black text-[#0B2A5B] text-sm mb-2">1. ربط أعمدة الشيت (تم التعرف عليها تلقائياً — يمكنك التعديل)</h4>
-            <div id="xl-mapping-grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+          <!-- 1) قائمة الشيتات داخل الملف -->
+          <div class="space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="font-black text-[#0B2A5B] text-sm">1. اختر الشيتات المراد استيرادها (كل شيت = قسم مستقل)</h4>
+              <div class="flex gap-2">
+                <button type="button" id="xl-select-all" class="px-2.5 py-1 rounded-lg bg-[#EBF3FF] text-[#0B2A5B] text-[11px] font-extrabold hover:bg-[#C5D7F5]">تحديد الكل</button>
+                <button type="button" id="xl-select-none" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold hover:bg-slate-200">إلغاء الكل</button>
+              </div>
+            </div>
+            <div id="xl-sheets-list" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
           </div>
 
+          <!-- 2) ربط أعمدة الشيت النشط حالياً -->
+          <div id="xl-active-sheet-panel" class="bg-slate-50/70 border border-[#C5D7F5] rounded-3xl p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+              <div>
+                <h4 class="font-black text-[#0B2A5B] text-sm" id="xl-active-sheet-title">2. ربط أعمدة الشيت</h4>
+                <p class="text-[11px] text-slate-500">يمكنك التنقل بين الشيتات بالأعلى لتعديل ترتيب وربط أعمدة كل شيت بشكل مستقل.</p>
+              </div>
+              <button type="button" id="xl-copy-map-same" class="px-3 py-1.5 rounded-xl bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 text-[11px] font-extrabold">
+                تطبيق نفس الربط على الشيتات المطابقة
+              </button>
+            </div>
+
+            <div id="xl-photo-col-note" class="hidden bg-amber-50 border border-amber-200 rounded-2xl px-3.5 py-2.5 text-[11px] text-amber-900 font-bold">
+              💡 ملاحظة: تم تجاهل عمود الصورة تلقائياً لأن الصور المدمجة داخل الإكسيل لا تُستورد كنصوص؛ بعد الاستيراد يمكنك تصوير أو رفع عدة صور لكل وسيلة مباشرة من كارتها داخل التطبيق.
+            </div>
+
+            <div id="xl-mapping-grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+
+            <div>
+              <h5 class="font-black text-[#0B2A5B] text-xs mb-2">معاينة أول 5 صفوف من هذا الشيت</h5>
+              <div id="xl-preview-table" class="overflow-x-auto border border-slate-200 rounded-2xl bg-white"></div>
+            </div>
+          </div>
+
+          <!-- 3) خيارات عامة للاستيراد -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
             <div>
-              <p class="text-xs font-extrabold text-[#0B2A5B] mb-2">2. في حالة وجود "كود" مكرر مسجل بالفعل:</p>
+              <p class="text-xs font-extrabold text-[#0B2A5B] mb-2">3. في حالة وجود "كود" مكرر مسجل بالفعل:</p>
               <div class="flex gap-4 text-xs font-bold text-slate-700">
                 <label class="flex items-center gap-1.5 cursor-pointer">
                   <input type="radio" name="xl-dup" value="update" checked />
@@ -221,11 +266,6 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
             </div>
           </div>
 
-          <div>
-            <h4 class="font-black text-[#0B2A5B] text-sm mb-2">3. معاينة أول 5 صفوف قبل الرفع</h4>
-            <div id="xl-preview-table" class="overflow-x-auto border border-slate-200 rounded-2xl"></div>
-          </div>
-
           <div id="xl-progress-wrap" class="hidden space-y-1.5">
             <div class="flex justify-between text-xs font-bold text-[#0B2A5B]">
               <span id="xl-progress-label">جاري الاستيراد...</span>
@@ -238,8 +278,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
         </div>
       </div>
 
-      <div class="px-5 py-3.5 border-t bg-slate-50 flex items-center justify-between gap-3">
-        <span id="xl-footer-hint" class="text-xs text-slate-500">الأقسام الجديدة الموجودة في الشيت هتتعمل تلقائياً.</span>
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <span id="xl-footer-hint" class="text-xs text-slate-500">الأقسام الجديدة ستُنشأ تلقائياً من أسماء الشيتات المحددة.</span>
         <div class="flex gap-2">
           <button id="xl-cancel" class="px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs sm:text-sm font-bold">إلغاء</button>
           <button id="xl-start-import" class="hidden px-6 py-2 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs sm:text-sm font-extrabold shadow">
@@ -253,9 +293,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
   document.body.appendChild(modal);
   if (window.lucide) window.lucide.createIcons();
 
-  let parsedHeaders = [];
-  let parsedRows = [];
-  let colMappings = {};
+  let sheets = [];
+  let activeSheetIdx = 0;
 
   const close = () => modal.remove();
   modal.querySelector('#xl-close').onclick = close;
@@ -286,6 +325,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
 
   modal.querySelector('#xl-btn-change-file').onclick = () => {
     fileInput.value = '';
+    sheets = [];
+    activeSheetIdx = 0;
     modal.querySelector('#xl-step-upload').classList.remove('hidden');
     modal.querySelector('#xl-step-map').classList.add('hidden');
     modal.querySelector('#xl-start-import').classList.add('hidden');
@@ -300,54 +341,210 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
     reader.onload = (ev) => {
       try {
         const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
-        const firstSheet = wb.Sheets[wb.SheetNames[0]];
-        const matrix = window.XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
-        const nonEmpty = matrix.filter((r) => r.some((cell) => String(cell ?? '').trim() !== ''));
-        if (nonEmpty.length < 2) {
-          showToast('الملف لا يحتوي على صفوف بيانات كافية.', 'error');
+        const catByNorm = new Map(categories.map((c) => [normalizeArabic(c.name), c]));
+
+        sheets = wb.SheetNames.map((sheetName) => {
+          const ws = wb.Sheets[sheetName];
+          const matrix = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+          const nonEmpty = matrix.filter((r) => Array.isArray(r) && r.some((cell) => String(cell ?? '').trim() !== ''));
+
+          if (nonEmpty.length < 2) {
+            return {
+              name: sheetName,
+              headers: nonEmpty.length === 1 ? nonEmpty[0].map((h, i) => String(h ?? '').trim() || `عمود_${i + 1}`) : [],
+              rows: [],
+              mappings: {},
+              selected: false,
+              categoryMode: 'sheet_name'
+            };
+          }
+
+          const rawHeaderRow = nonEmpty[0];
+          const maxCols = nonEmpty.reduce((m, r) => Math.max(m, r.length), rawHeaderRow.length);
+          const headers = [];
+          const seenHeaders = new Map();
+          for (let i = 0; i < maxCols; i++) {
+            let h = String(rawHeaderRow[i] ?? '').trim();
+            if (!h) {
+              const hasAnyData = nonEmpty.slice(1).some((r) => String(r[i] ?? '').trim() !== '');
+              if (!hasAnyData) continue;
+              h = `عمود_${i + 1}`;
+            }
+            const count = seenHeaders.get(h) || 0;
+            seenHeaders.set(h, count + 1);
+            const finalH = count > 0 ? `${h} (${count + 1})` : h;
+            headers.push({ colIdx: i, label: finalH });
+          }
+
+          const rows = nonEmpty.slice(1).map((row) => {
+            const obj = {};
+            for (const h of headers) obj[h.label] = String(row[h.colIdx] ?? '').trim();
+            return obj;
+          });
+
+          const mappings = {};
+          for (const h of headers) {
+            mappings[h.label] = guessColumnMapping(h.label, customFields);
+          }
+
+          const matchedCat = catByNorm.get(normalizeArabic(sheetName));
+          const hasNameMapped = Object.values(mappings).includes('name');
+          const isPhotosOnlySheet = /^(صور|الصور|images|photos)$/i.test(sheetName.trim()) && !hasNameMapped;
+
+          return {
+            name: sheetName,
+            headers: headers.map((h) => h.label),
+            rows,
+            mappings,
+            selected: rows.length > 0 && !isPhotosOnlySheet,
+            categoryMode: matchedCat ? `cat:${matchedCat.id}` : 'sheet_name'
+          };
+        });
+
+        if (!sheets.some((s) => s.rows.length > 0)) {
+          showToast('الملف لا يحتوي على صفوف بيانات صالحة في أي شيت.', 'error');
           return;
         }
-        parsedHeaders = nonEmpty[0].map((h, i) => String(h ?? '').trim() || `عمود_${i + 1}`);
-        parsedRows = nonEmpty.slice(1).map((row) => {
-          const obj = {};
-          parsedHeaders.forEach((h, i) => {
-            obj[h] = String(row[i] ?? '').trim();
-          });
-          return obj;
-        });
 
-        colMappings = {};
-        parsedHeaders.forEach((h) => {
-          colMappings[h] = guessColumnMapping(h, customFields);
-        });
+        const firstWithData = sheets.findIndex((s) => s.selected);
+        activeSheetIdx = firstWithData >= 0 ? firstWithData : Math.max(0, sheets.findIndex((s) => s.rows.length > 0));
 
         renderMappingStep(file.name);
-      } catch {
+      } catch (err) {
+        console.error(err);
         showToast('تعذر قراءة الملف — تأكد إنه ملف إكسيل أو CSV سليم.', 'error');
       }
     };
     reader.readAsArrayBuffer(file);
   }
 
-  function renderMappingStep(fileName) {
-    modal.querySelector('#xl-step-upload').classList.add('hidden');
-    modal.querySelector('#xl-step-map').classList.remove('hidden');
-    modal.querySelector('#xl-start-import').classList.remove('hidden');
+  function updateSummaryAndFooter() {
+    const selectedSheets = sheets.filter((s) => s.selected && s.rows.length > 0);
+    const totalRows = selectedSheets.reduce((sum, s) => sum + s.rows.length, 0);
+    const startBtn = modal.querySelector('#xl-start-import');
+    if (startBtn) {
+      startBtn.textContent = selectedSheets.length
+        ? `استيراد ${totalRows} صف من ${selectedSheets.length} شيت`
+        : 'اختر شيتاً واحداً على الأقل';
+      startBtn.disabled = selectedSheets.length === 0;
+    }
+    const hint = modal.querySelector('#xl-footer-hint');
+    if (hint) {
+      const missingName = selectedSheets.filter((s) => !Object.values(s.mappings).includes('name'));
+      if (missingName.length) {
+        hint.className = 'text-xs text-red-600 font-extrabold';
+        hint.textContent = `تنبيه: اربط "اسم العنصر" في الشيت: ${missingName.map((s) => s.name).join('، ')}`;
+      } else {
+        hint.className = 'text-xs text-slate-500';
+        hint.textContent = 'الأقسام الجديدة ستُنشأ تلقائياً من أسماء الشيتات المحددة.';
+      }
+    }
+  }
 
-    modal.querySelector('#xl-file-summary').textContent =
-      `الملف: ${fileName} — تم قراءة ${parsedRows.length} صف و ${parsedHeaders.length} عمود بنجاح.`;
+  function renderSheetsList() {
+    const wrap = modal.querySelector('#xl-sheets-list');
+    wrap.innerHTML = sheets.map((s, idx) => {
+      const isEmpty = s.rows.length === 0;
+      const isActive = idx === activeSheetIdx;
+      const hasName = Object.values(s.mappings).includes('name');
+      const statusBadge = isEmpty
+        ? `<span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-500 text-[10px] font-bold">فارغ</span>`
+        : !s.selected
+        ? `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">${s.rows.length} صف (متخطى)</span>`
+        : hasName
+        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">✓ ${s.rows.length} صف جاهز</span>`
+        : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold">⚠ اربط الاسم</span>`;
+
+      return `
+        <div class="rounded-2xl p-3 border transition flex flex-col gap-2 ${
+          isActive
+            ? 'border-[#2563EB] bg-[#EBF3FF]/70 ring-2 ring-[#C5D7F5]'
+            : s.selected
+            ? 'border-slate-200 bg-white hover:border-[#2563EB]/50'
+            : 'border-slate-200 bg-slate-50 opacity-75'
+        }">
+          <div class="flex items-center justify-between gap-2">
+            <label class="flex items-center gap-2 cursor-pointer min-w-0">
+              <input type="checkbox" data-sh-chk="${idx}" ${s.selected ? 'checked' : ''} ${isEmpty ? 'disabled' : ''} class="w-4 h-4 accent-[#0B2A5B] shrink-0" />
+              <button type="button" data-sh-open="${idx}" class="font-black text-xs sm:text-sm text-[#0B2A5B] truncate text-right hover:underline">
+                ${escapeHtml(s.name)}
+              </button>
+            </label>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${statusBadge}
+              ${!isEmpty ? `<button type="button" data-sh-open="${idx}" class="px-2 py-0.5 rounded-lg ${isActive ? 'bg-[#0B2A5B] text-white' : 'bg-slate-100 text-slate-700'} text-[10px] font-bold">ربط الأعمدة</button>` : ''}
+            </div>
+          </div>
+
+          ${!isEmpty ? `
+            <div class="flex items-center gap-2 text-[11px]">
+              <span class="font-bold text-slate-500 shrink-0">القسم:</span>
+              <select data-sh-cat="${idx}" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[#0B2A5B] text-[11px]">
+                <option value="sheet_name" ${s.categoryMode === 'sheet_name' ? 'selected' : ''}>باسم الشيت: "${escapeHtml(s.name)}"</option>
+                <option value="column" ${s.categoryMode === 'column' ? 'selected' : ''}>من عمود داخل الشيت</option>
+                <option value="none" ${s.categoryMode === 'none' ? 'selected' : ''}>بدون قسم</option>
+                ${categories.map((c) => `
+                  <option value="cat:${c.id}" ${s.categoryMode === `cat:${c.id}` ? 'selected' : ''}>قسم حالي: ${escapeHtml(c.name)}</option>
+                `).join('')}
+              </select>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+
+    wrap.querySelectorAll('[data-sh-chk]').forEach((chk) => {
+      chk.onchange = () => {
+        const idx = Number(chk.dataset.shChk);
+        sheets[idx].selected = chk.checked;
+        if (chk.checked && sheets[idx].rows.length > 0) activeSheetIdx = idx;
+        renderSheetsList();
+        renderActiveSheetPanel();
+        updateSummaryAndFooter();
+      };
+    });
+
+    wrap.querySelectorAll('[data-sh-open]').forEach((btn) => {
+      btn.onclick = () => {
+        activeSheetIdx = Number(btn.dataset.shOpen);
+        renderSheetsList();
+        renderActiveSheetPanel();
+      };
+    });
+
+    wrap.querySelectorAll('[data-sh-cat]').forEach((sel) => {
+      sel.onchange = () => {
+        sheets[Number(sel.dataset.shCat)].categoryMode = sel.value;
+      };
+    });
+  }
+
+  function renderActiveSheetPanel() {
+    const s = sheets[activeSheetIdx];
+    const panel = modal.querySelector('#xl-active-sheet-panel');
+    if (!s || !s.headers.length) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+
+    modal.querySelector('#xl-active-sheet-title').textContent =
+      `2. ربط أعمدة شيت: "${s.name}" (${s.rows.length} صف • ${s.headers.length} عمود)`;
+
+    const hasPhotoCol = s.headers.some((h) => /(صوره|صور|image|photo|pic)/i.test(normalizeArabic(h)) && s.mappings[h] === 'ignore');
+    modal.querySelector('#xl-photo-col-note').classList.toggle('hidden', !hasPhotoCol);
 
     const grid = modal.querySelector('#xl-mapping-grid');
-    grid.innerHTML = parsedHeaders.map((h, idx) => {
-      const sample = parsedRows.find((r) => r[h])?.[h] || '—';
-      const val = colMappings[h];
+    grid.innerHTML = s.headers.map((h, idx) => {
+      const sample = s.rows.find((r) => r[h])?.[h] || '—';
+      const val = s.mappings[h];
       return `
-        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex flex-col gap-1.5">
+        <div class="bg-white border ${val === 'name' ? 'border-emerald-400' : 'border-slate-200'} rounded-2xl p-3 flex flex-col gap-1.5">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-black text-[#0B2A5B] truncate" title="${escapeHtml(h)}">${escapeHtml(h)}</span>
             <span class="text-[11px] text-slate-400 truncate max-w-[140px]">مثال: ${escapeHtml(sample)}</span>
           </div>
-          <select data-col-idx="${idx}" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700">
+          <select data-col-idx="${idx}" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700">
             <option value="ignore" ${val === 'ignore' ? 'selected' : ''}>-- تجاهل هذا العمود --</option>
             ${BASE_FIELD_OPTIONS.map((o) => `
               <option value="${o.value}" ${val === o.value ? 'selected' : ''}>${o.label}</option>
@@ -363,9 +560,11 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
 
     grid.querySelectorAll('select[data-col-idx]').forEach((sel) => {
       sel.addEventListener('change', () => {
-        const header = parsedHeaders[Number(sel.dataset.colIdx)];
-        colMappings[header] = sel.value;
+        const header = s.headers[Number(sel.dataset.colIdx)];
+        s.mappings[header] = sel.value;
+        renderSheetsList();
         renderPreviewTable();
+        updateSummaryAndFooter();
       });
     });
 
@@ -373,12 +572,14 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
   }
 
   function renderPreviewTable() {
-    const activeHeaders = parsedHeaders.filter((h) => colMappings[h] !== 'ignore');
-    const preview = parsedRows.slice(0, 5);
+    const s = sheets[activeSheetIdx];
     const wrap = modal.querySelector('#xl-preview-table');
+    if (!s) { wrap.innerHTML = ''; return; }
+    const activeHeaders = s.headers.filter((h) => s.mappings[h] !== 'ignore');
+    const preview = s.rows.slice(0, 5);
 
     if (!activeHeaders.length) {
-      wrap.innerHTML = `<p class="p-4 text-center text-xs text-slate-400">لم يتم اختيار أي أعمدة للاستيراد.</p>`;
+      wrap.innerHTML = `<p class="p-4 text-center text-xs text-slate-400">لم يتم اختيار أي أعمدة للاستيراد في هذا الشيت.</p>`;
       return;
     }
 
@@ -400,13 +601,69 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
     `;
   }
 
+  function renderMappingStep(fileName) {
+    modal.querySelector('#xl-step-upload').classList.add('hidden');
+    modal.querySelector('#xl-step-map').classList.remove('hidden');
+    modal.querySelector('#xl-start-import').classList.remove('hidden');
+
+    const nonEmptyCount = sheets.filter((s) => s.rows.length > 0).length;
+    const totalRows = sheets.reduce((sum, s) => sum + s.rows.length, 0);
+    modal.querySelector('#xl-file-summary').textContent =
+      `الملف: ${fileName} — تم اكتشاف ${sheets.length} شيت (${nonEmptyCount} شيت به بيانات، إجمالي ${totalRows} صف).`;
+
+    modal.querySelector('#xl-select-all').onclick = () => {
+      sheets.forEach((s) => { if (s.rows.length > 0) s.selected = true; });
+      renderSheetsList();
+      updateSummaryAndFooter();
+    };
+    modal.querySelector('#xl-select-none').onclick = () => {
+      sheets.forEach((s) => { s.selected = false; });
+      renderSheetsList();
+      updateSummaryAndFooter();
+    };
+    modal.querySelector('#xl-copy-map-same').onclick = () => {
+      const src = sheets[activeSheetIdx];
+      if (!src) return;
+      let copiedCnt = 0;
+      sheets.forEach((tgt, i) => {
+        if (i === activeSheetIdx || !tgt.headers.length) return;
+        let touched = false;
+        for (const h of tgt.headers) {
+          const matchSrc = src.headers.find((sh) => normalizeArabic(sh) === normalizeArabic(h));
+          if (matchSrc) {
+            tgt.mappings[h] = src.mappings[matchSrc];
+            touched = true;
+          }
+        }
+        if (touched) copiedCnt++;
+      });
+      renderSheetsList();
+      updateSummaryAndFooter();
+      showToast(`تم تطبيق نفس ربط الأعمدة على ${copiedCnt} شيت.`, 'success');
+    };
+
+    renderSheetsList();
+    renderActiveSheetPanel();
+    updateSummaryAndFooter();
+  }
+
   modal.querySelector('#xl-start-import').onclick = async () => {
     if (!requireOnline()) return;
 
-    const nameHeader = parsedHeaders.find((h) => colMappings[h] === 'name');
-    if (!nameHeader) {
-      showToast('يجب ربط عمود واحد على الأقل بـ "اسم العنصر (مطلوب)".', 'error');
+    const selectedSheets = sheets.filter((s) => s.selected && s.rows.length > 0);
+    if (!selectedSheets.length) {
+      showToast('اختر شيتاً واحداً على الأقل للاستيراد.', 'error');
       return;
+    }
+
+    for (const s of selectedSheets) {
+      if (!Object.values(s.mappings).includes('name')) {
+        activeSheetIdx = sheets.indexOf(s);
+        renderSheetsList();
+        renderActiveSheetPanel();
+        showToast(`يجب ربط عمود "اسم العنصر (مطلوب)" داخل شيت "${s.name}" قبل الاستيراد.`, 'error');
+        return;
+      }
     }
 
     const startBtn = modal.querySelector('#xl-start-import');
@@ -423,62 +680,95 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
       const dupMode = modal.querySelector('input[name="xl-dup"]:checked')?.value || 'update';
       const newCustomVisible = modal.querySelector('#xl-custom-visible').checked;
 
-      // 1) إنشاء الخانات المخصصة الجديدة في system/inventorySchema
+      // 1) إنشاء الخانات المخصصة الجديدة (موحدة بين كل الشيتات بدون تكرار)
       const updatedCustomFields = [...customFields];
-      const newColToKey = {};
-      for (const h of parsedHeaders) {
-        if (colMappings[h] === '__new_custom__') {
-          let key = makeFieldKey(h);
-          while (updatedCustomFields.some((cf) => cf.key === key)) {
-            key += '_' + Math.floor(Math.random() * 90 + 10);
+      const customKeyByNormLabel = new Map(updatedCustomFields.map((cf) => [normalizeArabic(cf.label), cf.key]));
+      let schemaChanged = false;
+
+      for (const s of selectedSheets) {
+        for (const h of s.headers) {
+          if (s.mappings[h] === '__new_custom__') {
+            const normL = normalizeArabic(h);
+            if (!customKeyByNormLabel.has(normL)) {
+              let key = makeFieldKey(h);
+              while (updatedCustomFields.some((cf) => cf.key === key)) {
+                key += '_' + Math.floor(Math.random() * 90 + 10);
+              }
+              updatedCustomFields.push({ key, label: h, showInBooking: newCustomVisible });
+              customKeyByNormLabel.set(normL, key);
+              schemaChanged = true;
+            }
           }
-          updatedCustomFields.push({ key, label: h, showInBooking: newCustomVisible });
-          newColToKey[h] = key;
         }
       }
-      if (Object.keys(newColToKey).length > 0) {
+
+      if (schemaChanged) {
         await setDoc(doc(db, 'system', 'inventorySchema'), { customFields: updatedCustomFields }, { merge: true });
       }
 
-      // 2) تجهيز وإنشاء الأقسام الجديدة تلقائياً
+      // 2) تجهيز وإنشاء الأقسام تلقائياً
       const catByNorm = new Map(categories.map((c) => [normalizeArabic(c.name), c.id]));
-      const catHeader = parsedHeaders.find((h) => colMappings[h] === 'category');
-      const palette = ['#2563EB', '#0D9488', '#7C3AED', '#D97706', '#059669', '#DB2777', '#0B2A5B'];
+      const palette = ['#2563EB', '#0D9488', '#7C3AED', '#D97706', '#059669', '#DB2777', '#0B2A5B', '#DC2626'];
       let colorIdx = categories.length;
 
-      if (catHeader) {
-        const uniqueCatNames = [...new Set(parsedRows.map((r) => r[catHeader]).filter(Boolean))];
-        for (const cName of uniqueCatNames) {
-          const norm = normalizeArabic(cName);
-          if (!catByNorm.has(norm)) {
-            const ref = await addDoc(collection(db, 'categories'), {
-              name: cName.trim(),
-              color: palette[colorIdx++ % palette.length],
-              createdAt: serverTimestamp()
-            });
-            catByNorm.set(norm, ref.id);
-          }
+      const ensureCategory = async (catName) => {
+        const clean = String(catName || '').trim();
+        if (!clean) return '';
+        const norm = normalizeArabic(clean);
+        if (catByNorm.has(norm)) return catByNorm.get(norm);
+        const ref = await addDoc(collection(db, 'categories'), {
+          name: clean,
+          color: palette[colorIdx++ % palette.length],
+          createdAt: serverTimestamp()
+        });
+        catByNorm.set(norm, ref.id);
+        return ref.id;
+      };
+
+      const sheetDefaultCatId = new Map();
+      for (const s of selectedSheets) {
+        if (s.categoryMode === 'sheet_name') {
+          sheetDefaultCatId.set(s.name, await ensureCategory(s.name));
+        } else if (s.categoryMode.startsWith('cat:')) {
+          sheetDefaultCatId.set(s.name, s.categoryMode.slice(4));
+        } else {
+          sheetDefaultCatId.set(s.name, '');
         }
       }
 
-      // 3) فهرسة الأكواد الموجودة لاكتشاف التكرار
+      for (const s of selectedSheets) {
+        const catHeader = s.headers.find((h) => s.mappings[h] === 'category');
+        if (catHeader) {
+          const uniqueCatNames = [...new Set(s.rows.map((r) => r[catHeader]).filter(Boolean))];
+          for (const cName of uniqueCatNames) await ensureCategory(cName);
+        }
+      }
+
+      // 3) فهرسة الأكواد الموجودة لمنع أي تكرار عبر كل الشيتات
       const existingByCode = new Map(
         items.filter((it) => it.code).map((it) => [normalizeCode(it.code), it])
       );
       const virtualItemsForAutoCode = [...items];
 
+      const workQueue = [];
+      for (const s of selectedSheets) {
+        const nameHeader = s.headers.find((h) => s.mappings[h] === 'name');
+        for (const row of s.rows) {
+          workQueue.push({ sheet: s, row, nameHeader });
+        }
+      }
+
       let addedCount = 0;
       let updatedCount = 0;
       let skippedCount = 0;
 
-      // 4) رفع البيانات على دفعات (Batch) بسرعة وأمان
       const CHUNK = 40;
-      for (let i = 0; i < parsedRows.length; i += CHUNK) {
-        const slice = parsedRows.slice(i, i + CHUNK);
+      for (let i = 0; i < workQueue.length; i += CHUNK) {
+        const slice = workQueue.slice(i, i + CHUNK);
         const batch = writeBatch(db);
         let opsInBatch = 0;
 
-        for (const row of slice) {
+        for (const { sheet: s, row, nameHeader } of slice) {
           const name = (row[nameHeader] || '').trim();
           if (!name) {
             skippedCount++;
@@ -486,32 +776,35 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
           }
 
           let code = '';
-          let categoryId = '';
+          let categoryId = sheetDefaultCatId.get(s.name) || '';
           let quantity = 1;
           let maintenanceQty = 0;
           let price = 0;
           let externalPrice = 0;
           let description = '';
           let tags = [];
+          let imageUrl = '';
           const rowCustom = {};
 
-          for (const h of parsedHeaders) {
-            const mapTo = colMappings[h];
+          for (const h of s.headers) {
+            const mapTo = s.mappings[h];
             const val = row[h];
             if (mapTo === 'ignore' || !val) continue;
             if (mapTo === 'code') code = val;
-            else if (mapTo === 'category') categoryId = catByNorm.get(normalizeArabic(val)) || '';
+            else if (mapTo === 'category') categoryId = catByNorm.get(normalizeArabic(val)) || categoryId;
             else if (mapTo === 'quantity') quantity = parseNumber(val, 1);
             else if (mapTo === 'maintenanceQty') maintenanceQty = parseNumber(val, 0);
             else if (mapTo === 'price') price = parseNumber(val, 0);
             else if (mapTo === 'externalPrice') externalPrice = parseNumber(val, 0);
             else if (mapTo === 'description') description = val;
+            else if (mapTo === 'imageUrl' && /^https?:\/\//i.test(val.trim())) imageUrl = val.trim();
             else if (mapTo === 'tags') {
               tags = val.split(/[،,؛;]/).map((t) => t.trim()).filter(Boolean);
             } else if (mapTo.startsWith('custom:')) {
               rowCustom[mapTo.slice(7)] = val;
-            } else if (mapTo === '__new_custom__' && newColToKey[h]) {
-              rowCustom[newColToKey[h]] = val;
+            } else if (mapTo === '__new_custom__') {
+              const k = customKeyByNormLabel.get(normalizeArabic(h));
+              if (k) rowCustom[k] = val;
             }
           }
 
@@ -525,6 +818,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
               continue;
             }
             const ref = doc(db, 'inventory', existing.id);
+            const existingImgs = getImagesList(existing);
+            const nextImgs = imageUrl && !existingImgs.includes(imageUrl) ? [imageUrl, ...existingImgs] : existingImgs;
             batch.set(ref, {
               name,
               code: normCode,
@@ -535,6 +830,8 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
               externalPrice,
               description: description || existing.description || '',
               tags: tags.length ? tags : (existing.tags || []),
+              image: nextImgs[0] || '',
+              images: nextImgs,
               customFields: { ...(existing.customFields || {}), ...rowCustom },
               updatedAt: serverTimestamp()
             }, { merge: true });
@@ -543,6 +840,7 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
           } else {
             const ref = doc(collection(db, 'inventory'));
             const autoCode = normCode || generateNextUniqueCode(virtualItemsForAutoCode, 'IT');
+            const imgs = imageUrl ? [imageUrl] : [];
             batch.set(ref, {
               name,
               code: autoCode,
@@ -557,12 +855,13 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
               visibleInExternal: true,
               description,
               tags,
-              image: '',
+              image: imgs[0] || '',
+              images: imgs,
               customFields: rowCustom,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp()
             });
-            existingByCode.set(normalizeCode(autoCode), { id: ref.id, name, code: autoCode });
+            existingByCode.set(normalizeCode(autoCode), { id: ref.id, name, code: autoCode, image: imgs[0] || '', images: imgs });
             virtualItemsForAutoCode.push({ id: ref.id, name, code: autoCode });
             addedCount++;
             opsInBatch++;
@@ -572,20 +871,22 @@ export function openExcelImportModal({ categories, items, customFields, onDone }
         if (opsInBatch > 0) {
           await batch.commit();
         }
-        const pct = Math.min(100, Math.round(((i + slice.length) / parsedRows.length) * 100));
+        const done = Math.min(i + slice.length, workQueue.length);
+        const pct = workQueue.length ? Math.min(100, Math.round((done / workQueue.length) * 100)) : 100;
         progressBar.style.width = `${pct}%`;
         progressPct.textContent = `${pct}%`;
-        progressLabel.textContent = `تمت معالجة ${Math.min(i + slice.length, parsedRows.length)} من ${parsedRows.length} صف...`;
+        progressLabel.textContent = `تمت معالجة ${done} من ${workQueue.length} صف عبر ${selectedSheets.length} شيت...`;
       }
 
-      showToast(`تم الاستيراد بنجاح: ${addedCount} جديد، ${updatedCount} محدّث، ${skippedCount} متخطى.`, 'success');
+      showToast(`تم الاستيراد بنجاح من ${selectedSheets.length} شيت: ${addedCount} جديد، ${updatedCount} محدّث، ${skippedCount} متخطى.`, 'success');
       if (onDone) onDone();
       close();
     } catch (err) {
-      console.error(err);
-      showToast('حدث خطأ أثناء الاستيراد — تأكد من صلاحيات Firestore والإنترنت.', 'error');
+      console.error('Excel import error:', err);
+      const reason = err?.code || err?.message || 'خطأ غير متوقع';
+      showToast(`حدث خطأ أثناء الاستيراد: ${reason}`, 'error');
       startBtn.disabled = false;
-      startBtn.textContent = 'بدء الاستيراد والحفظ';
+      updateSummaryAndFooter();
     }
   };
 }

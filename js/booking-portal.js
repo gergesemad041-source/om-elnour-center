@@ -16,8 +16,10 @@ import {
   isValidArabicTripleName,
   isValidEgyptianPhone,
   hashPhoneForTracking,
-  compressImageFile,
-  formatBytes,
+  getImagesList,
+  calcImagesChars,
+  mountMultiImageUploader,
+  openGalleryLightbox,
   requireOnline,
   showToast
 } from "./state.js";
@@ -437,9 +439,13 @@ function syncCustomCountPill() {
 
 // ===================== نافذة طلب وسيلة غير موجودة (مع صورة تصورية اختيارية بالكاميرا أو المعرض) =====================
 function openCustomAidModal() {
-  let draftPhoto = '';
+  let draftImages = [];
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+
+  function getOtherCustomImagesChars() {
+    return PORTAL.customItems.reduce((sum, ci) => sum + calcImagesChars(getImagesList(ci)), 0);
+  }
 
   function renderInner() {
     modal.innerHTML = `
@@ -447,7 +453,7 @@ function openCustomAidModal() {
         <div class="px-5 py-4 bg-indigo-700 text-white flex items-center justify-between">
           <div>
             <h3 class="font-black text-base">طلب تجهيز وسيلة غير موجودة</h3>
-            <p class="text-[11px] text-indigo-100">اكتب تفاصيل الوسيلة التي تحتاجها ليقوم المسؤول بمراجعتها وتجهيزها</p>
+            <p class="text-[11px] text-indigo-100">اكتب تفاصيل الوسيلة التي تحتاجها (مع إمكانية رفع أكثر من صورة تصورية)</p>
           </div>
           <button type="button" class="ca-close p-1 rounded-lg hover:bg-white/15">✕</button>
         </div>
@@ -473,27 +479,7 @@ function openCustomAidModal() {
                 class="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm"></textarea>
             </div>
 
-            <div class="bg-white rounded-2xl p-3 border border-indigo-200/80 flex flex-col sm:flex-row items-center gap-3">
-              <div id="ca-photo-prev" class="w-16 h-16 rounded-xl bg-indigo-50 border border-indigo-200 overflow-hidden flex items-center justify-center shrink-0">
-                ${draftPhoto ? `<img src="${draftPhoto}" class="w-full h-full object-cover" />` : `<i data-lucide="image" class="w-6 h-6 text-indigo-400"></i>`}
-              </div>
-              <div class="flex-1 text-center sm:text-right space-y-1.5">
-                <p class="text-[11px] font-extrabold text-[#0B2A5B]">صورة تصورية للوسيلة (اختياري)</p>
-                <div class="flex flex-wrap justify-center sm:justify-start gap-2">
-                  <label class="px-3 py-1.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1">
-                    <i data-lucide="camera" class="w-3.5 h-3.5"></i>
-                    تصوير بالكاميرا
-                    <input id="ca-cam" type="file" accept="image/*" capture="environment" class="hidden" />
-                  </label>
-                  <label class="px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1">
-                    <i data-lucide="image" class="w-3.5 h-3.5"></i>
-                    اختيار من المعرض
-                    <input id="ca-gal" type="file" accept="image/*" class="hidden" />
-                  </label>
-                </div>
-                <p id="ca-photo-stat" class="text-[10px] font-bold text-emerald-700"></p>
-              </div>
-            </div>
+            <div id="ca-multi-img-mount"></div>
 
             <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow">
               + إضافة الوسيلة لطلب الحجز
@@ -503,18 +489,27 @@ function openCustomAidModal() {
           ${PORTAL.customItems.length ? `
             <div class="space-y-2">
               <p class="text-xs font-black text-[#0B2A5B]">الوسائل الجديدة المضافة لطلبك (${PORTAL.customItems.length}):</p>
-              ${PORTAL.customItems.map((ci, idx) => `
-                <div class="flex items-center justify-between gap-2.5 bg-slate-50 p-3 rounded-2xl border border-slate-200 text-xs">
-                  <div class="flex items-center gap-2.5 min-w-0">
-                    ${ci.image ? `<img src="${ci.image}" class="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200" />` : ''}
-                    <div class="min-w-0">
-                      <p class="font-black text-[#0B2A5B] truncate">${escapeHtml(ci.name)} <span class="text-indigo-600">(× ${ci.qty})</span></p>
-                      <p class="text-[11px] text-slate-500 line-clamp-1">${escapeHtml(ci.description)}</p>
+              ${PORTAL.customItems.map((ci, idx) => {
+                const imgs = getImagesList(ci);
+                return `
+                  <div class="flex items-center justify-between gap-2.5 bg-slate-50 p-3 rounded-2xl border border-slate-200 text-xs">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      ${imgs.length ? `
+                        <div data-ca-view="${idx}" class="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-slate-200 cursor-pointer">
+                          <img src="${imgs[0]}" class="w-full h-full object-cover" />
+                          ${imgs.length > 1 ? `<span class="absolute bottom-0 right-0 px-1 rounded-tl bg-black/75 text-white text-[9px] font-black">${imgs.length}</span>` : ''}
+                        </div>
+                      ` : ''}
+                      <div class="min-w-0">
+                        <p class="font-black text-[#0B2A5B] truncate">${escapeHtml(ci.name)} <span class="text-indigo-600">(× ${ci.qty})</span></p>
+                        <p class="text-[11px] text-slate-500 line-clamp-1">${escapeHtml(ci.description)}</p>
+                        ${imgs.length ? `<p class="text-[10px] text-indigo-700 font-bold">${imgs.length} صورة مرفقة</p>` : ''}
+                      </div>
                     </div>
+                    <button type="button" data-ca-del="${idx}" class="px-2.5 py-1.5 rounded-xl bg-red-50 text-red-600 font-bold shrink-0">حذف</button>
                   </div>
-                  <button type="button" data-ca-del="${idx}" class="px-2.5 py-1.5 rounded-xl bg-red-50 text-red-600 font-bold shrink-0">حذف</button>
-                </div>
-              `).join('')}
+                `;
+              }).join('')}
             </div>
           ` : ''}
         </div>
@@ -528,23 +523,18 @@ function openCustomAidModal() {
     if (window.lucide) window.lucide.createIcons();
     modal.querySelectorAll('.ca-close').forEach((x) => (x.onclick = () => modal.remove()));
 
-    const onPhoto = async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const st = modal.querySelector('#ca-photo-stat');
-      st.textContent = 'جاري ضغط الصورة...';
-      try {
-        const res = await compressImageFile(file, 520, 0.68);
-        draftPhoto = res.dataUrl;
-        modal.querySelector('#ca-photo-prev').innerHTML = `<img src="${draftPhoto}" class="w-full h-full object-cover" />`;
-        st.textContent = `تم تجهيز الصورة (${formatBytes(res.finalBytes)})`;
-      } catch (err) {
-        st.textContent = '';
-        showToast(err.message || 'تعذر قراءة الصورة.', 'error');
-      }
-    };
-    modal.querySelector('#ca-cam').onchange = onPhoto;
-    modal.querySelector('#ca-gal').onchange = onPhoto;
+    const caUploader = mountMultiImageUploader(modal.querySelector('#ca-multi-img-mount'), {
+      initialImages: draftImages,
+      maxImages: 6,
+      maxTotalChars: 750000,
+      maxDim: 500,
+      quality: 0.66,
+      targetMaxChars: 56000,
+      theme: 'indigo',
+      title: 'صور تصورية للوسيلة (اختياري — يمكنك إضافة أكثر من صورة)',
+      getExternalUsedChars: getOtherCustomImagesChars,
+      onChange: (imgs) => { draftImages = imgs; }
+    });
 
     modal.querySelector('#ca-form').onsubmit = (e) => {
       e.preventDefault();
@@ -552,19 +542,29 @@ function openCustomAidModal() {
       const qty = Math.max(1, Number(modal.querySelector('#ca-qty').value || 1));
       const description = modal.querySelector('#ca-desc').value.trim();
       if (!name || !description) return;
+      const picked = caUploader.getImages();
       PORTAL.customItems.push({
         id: 'cust_' + Date.now().toString(36) + Math.floor(Math.random() * 99),
         name,
         qty,
         description,
-        image: draftPhoto
+        image: picked[0] || '',
+        images: picked
       });
-      draftPhoto = '';
+      draftImages = [];
       syncCustomCountPill();
       updateCartBar();
-      showToast(`تمت إضافة "${name}" إلى طلبك — اضغط "استكمال بيانات الحجز" بالأسفل لإرسال الطلب.`, 'success');
+      showToast(`تمت إضافة "${name}" (${picked.length ? picked.length + ' صورة' : 'بدون صور'}) إلى طلبك.`, 'success');
       renderInner();
     };
+
+    modal.querySelectorAll('[data-ca-view]').forEach((el) => {
+      el.onclick = () => {
+        const ci = PORTAL.customItems[Number(el.dataset.caView)];
+        const imgs = getImagesList(ci);
+        if (imgs.length) openGalleryLightbox(imgs, ci.name);
+      };
+    });
 
     modal.querySelectorAll('[data-ca-del]').forEach((b) => {
       b.onclick = () => {
@@ -804,10 +804,13 @@ function renderCatalog() {
 
     return `
       <div class="bg-white rounded-3xl border ${inCart > 0 ? 'border-[#2563EB] ring-2 ring-[#C5D7F5]' : 'border-slate-200/90'} shadow-xs overflow-hidden flex flex-col transition">
-        <div class="relative h-44 bg-[#EBF3FF]/70 overflow-hidden">
-          ${it.image
-            ? `<img src="${it.image}" alt="${escapeHtml(it.name)}" loading="lazy" class="w-full h-full object-cover" />`
-            : `<div class="w-full h-full flex items-center justify-center text-slate-400"><i data-lucide="image" class="w-9 h-9 opacity-40"></i></div>`}
+        <div data-pcat-det="${it.id}" class="relative h-44 bg-[#EBF3FF]/70 overflow-hidden cursor-pointer group">
+          ${(() => {
+            const imgs = getImagesList(it);
+            if (!imgs.length) return `<div class="w-full h-full flex items-center justify-center text-slate-400"><i data-lucide="image" class="w-9 h-9 opacity-40"></i></div>`;
+            return `<img src="${imgs[0]}" alt="${escapeHtml(it.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />` +
+              (imgs.length > 1 ? `<span class="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] font-black bg-black/75 text-white shadow flex items-center gap-1"><i data-lucide="images" class="w-3 h-3"></i>${imgs.length} صور</span>` : '');
+          })()}
           <span class="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#0B2A5B]/90 text-white">${escapeHtml(it.code || '—')}</span>
           ${cat ? `<span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold text-white" style="background:${escapeHtml(cat.color || '#2563EB')}">${escapeHtml(cat.name)}</span>` : ''}
           ${avail <= 0 ? `<div class="absolute inset-0 bg-slate-900/55 flex items-center justify-center"><span class="px-3.5 py-1.5 rounded-xl bg-red-600 text-white text-xs font-black shadow">غير متاح في هذه الفترة</span></div>` : ''}
@@ -853,6 +856,12 @@ function renderCatalog() {
     `;
   }).join('');
 
+  grid.querySelectorAll('[data-pcat-det]').forEach((el) => {
+    el.onclick = () => {
+      const it = PORTAL.items.find((x) => x.id === el.dataset.pcatDet);
+      if (it) openPortalItemModal(it);
+    };
+  });
   grid.querySelectorAll('[data-cart-add]').forEach((btn) => { btn.onclick = () => changeCartQty(btn.dataset.cartAdd, 1); });
   grid.querySelectorAll('[data-cart-inc]').forEach((btn) => { btn.onclick = () => changeCartQty(btn.dataset.cartInc, 1); });
   grid.querySelectorAll('[data-cart-dec]').forEach((btn) => { btn.onclick = () => changeCartQty(btn.dataset.cartDec, -1); });
@@ -926,7 +935,8 @@ function openCheckoutModal() {
   const termsLines = portalTerms.split('\n').filter(Boolean);
   const leaderReq = isLeaderRequired();
 
-  let idCardDataUrl = '';
+  let idCardImages = [];
+  let lastVerifiedIdSrc = '';
   let idAiResult = null;
 
   const modal = document.createElement('div');
@@ -1059,34 +1069,16 @@ function openCheckoutModal() {
             </div>
           </div>
 
-          <div class="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2 flex-wrap px-1">
               <label class="text-xs font-black text-amber-950 flex items-center gap-1.5">
                 <i data-lucide="id-card" class="w-4 h-4 text-amber-700"></i>
-                صورة البطاقة الشخصية (الوجه الأمامي — مطلوبة) *
+                صور البطاقة الشخصية / التفويض (مطلوبة — يمكنك تصوير الوجه والظهر أو أكثر من صورة) *
               </label>
-              <span class="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">محمية ومشفرة للمسؤول فقط</span>
+              <span class="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">محمية للمسؤول فقط</span>
             </div>
-            <div class="flex flex-col sm:flex-row items-center gap-3">
-              <div id="co-id-preview" class="w-36 h-24 rounded-xl bg-white border border-amber-200 overflow-hidden flex items-center justify-center shrink-0 text-slate-400">
-                <i data-lucide="camera" class="w-7 h-7 opacity-50"></i>
-              </div>
-              <div class="flex-1 space-y-2 text-center sm:text-right w-full">
-                <div class="flex flex-wrap justify-center sm:justify-start gap-2">
-                  <label class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold cursor-pointer transition shadow-xs">
-                    <i data-lucide="camera" class="w-4 h-4"></i>
-                    تصوير البطاقة بالكاميرا
-                    <input id="co-id-cam" type="file" accept="image/*" capture="environment" class="hidden" />
-                  </label>
-                  <label class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold cursor-pointer transition shadow-xs">
-                    <i data-lucide="image" class="w-4 h-4"></i>
-                    اختيار من المعرض
-                    <input id="co-id-input" type="file" accept="image/*" class="hidden" />
-                  </label>
-                </div>
-                <p id="co-id-status" class="text-[11px] font-bold text-slate-600">تأكد من وضوح الاسم والصورة داخل البطاقة.</p>
-              </div>
-            </div>
+            <div id="co-id-multi-mount"></div>
+            <p id="co-id-status" class="text-[11px] font-bold text-slate-600 px-1"></p>
           </div>
         `}
 
@@ -1124,45 +1116,53 @@ function openCheckoutModal() {
 
   modal.querySelectorAll('.co-close').forEach((b) => (b.onclick = () => modal.remove()));
 
-  const handleIdUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const statusEl = modal.querySelector('#co-id-status');
-    const previewEl = modal.querySelector('#co-id-preview');
-    statusEl.className = 'text-[11px] font-bold text-[#2563EB]';
-    statusEl.textContent = 'جاري ضغط الصورة والتحقق من وضوحها...';
-
-    try {
-      const res = await compressImageFile(file, 900, 0.78);
-      idCardDataUrl = res.dataUrl;
-      previewEl.innerHTML = `<img src="${idCardDataUrl}" class="w-full h-full object-cover" />`;
-
-      if (PORTAL.config.aiEnabled !== false) {
-        const expectedName = modal.querySelector('#co-name').value.trim();
-        idAiResult = await verifyNationalIdImage(idCardDataUrl, expectedName);
-        if (idAiResult.checked) {
-          if (idAiResult.isValidId && idAiResult.isClear) {
-            statusEl.className = 'text-[11px] font-bold text-emerald-700';
-            statusEl.textContent = `✓ صورة البطاقة واضحة (${formatBytes(res.finalBytes)}) ${idAiResult.note ? '— ' + idAiResult.note : ''}`;
-          } else {
-            statusEl.className = 'text-[11px] font-bold text-amber-700';
-            statusEl.textContent = `⚠ تنبيه: ${idAiResult.note || 'الصورة غير واضحة بما يكفي، يُفضل إعادة التصوير بوضوح.'}`;
-          }
-        } else {
-          statusEl.className = 'text-[11px] font-bold text-emerald-700';
-          statusEl.textContent = `تم تجهيز الصورة (${formatBytes(res.finalBytes)}) — ${idAiResult.note}`;
-        }
-      } else {
-        statusEl.className = 'text-[11px] font-bold text-emerald-700';
-        statusEl.textContent = `تم رفع وضغط الصورة (${formatBytes(res.finalBytes)}) بنجاح.`;
+  const idMount = modal.querySelector('#co-id-multi-mount');
+  const idUploader = idMount ? mountMultiImageUploader(idMount, {
+    initialImages: [],
+    maxImages: 6,
+    maxTotalChars: 780000,
+    maxDim: 860,
+    quality: 0.75,
+    targetMaxChars: 115000,
+    theme: 'amber',
+    title: 'صورة البطاقة (وجه أمامي، ويمكن إضافة الظهر أو صورة أخرى)',
+    camLabel: 'تصوير البطاقة بالكاميرا',
+    galLabel: 'اختيار من المعرض (متعدد)',
+    onChange: async (imgs) => {
+      idCardImages = imgs;
+      const statusEl = modal.querySelector('#co-id-status');
+      if (!statusEl) return;
+      if (!imgs.length) {
+        statusEl.textContent = '';
+        idAiResult = null;
+        lastVerifiedIdSrc = '';
+        return;
       }
-    } catch (err) {
-      statusEl.className = 'text-[11px] font-bold text-red-600';
-      statusEl.textContent = err.message || 'تعذر قراءة الصورة.';
+      if (PORTAL.config.aiEnabled !== false && imgs[0] !== lastVerifiedIdSrc) {
+        lastVerifiedIdSrc = imgs[0];
+        statusEl.className = 'text-[11px] font-bold text-[#2563EB] px-1';
+        statusEl.textContent = 'جاري التحقق من وضوح الصورة الرئيسية للبطاقة...';
+        try {
+          const expectedName = modal.querySelector('#co-name').value.trim();
+          idAiResult = await verifyNationalIdImage(imgs[0], expectedName);
+          if (idAiResult.checked) {
+            if (idAiResult.isValidId && idAiResult.isClear) {
+              statusEl.className = 'text-[11px] font-bold text-emerald-700 px-1';
+              statusEl.textContent = `✓ صورة البطاقة واضحة ${idAiResult.note ? '— ' + idAiResult.note : ''}`;
+            } else {
+              statusEl.className = 'text-[11px] font-bold text-amber-700 px-1';
+              statusEl.textContent = `⚠ تنبيه: ${idAiResult.note || 'الصورة غير واضحة بما يكفي، يُفضل إعادة التصوير بوضوح.'}`;
+            }
+          } else {
+            statusEl.className = 'text-[11px] font-bold text-emerald-700 px-1';
+            statusEl.textContent = idAiResult.note || 'تم تجهيز صور البطاقة بنجاح.';
+          }
+        } catch {
+          statusEl.textContent = '';
+        }
+      }
     }
-  };
-  modal.querySelector('#co-id-cam')?.addEventListener('change', handleIdUpload);
-  modal.querySelector('#co-id-input')?.addEventListener('change', handleIdUpload);
+  }) : null;
 
   modal.querySelector('#checkout-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -1193,7 +1193,8 @@ function openCheckoutModal() {
       showToast('يجب اختيار أيام مفتوحة فقط من أيام عمل المركز.', 'error');
       return;
     }
-    if (MODE === 'external' && !idCardDataUrl) {
+    const finalIdImgs = idUploader ? idUploader.getImages() : [];
+    if (MODE === 'external' && !finalIdImgs.length) {
       showToast('يجب تصوير أو رفع صورة البطاقة الشخصية لإتمام طلب الحجز.', 'error');
       return;
     }
@@ -1233,13 +1234,17 @@ function openCheckoutModal() {
         unitPrice: getUnitPrice(ci, MODE, PORTAL.config.pricingMode, days)
       }));
 
-      const customPayload = customList.map((ci, idx) => ({
-        customIndex: idx,
-        name: ci.name,
-        qty: ci.qty,
-        description: ci.description,
-        image: ci.image || ''
-      }));
+      const customPayload = customList.map((ci, idx) => {
+        const ciImgs = getImagesList(ci);
+        return {
+          customIndex: idx,
+          name: ci.name,
+          qty: ci.qty,
+          description: ci.description,
+          image: ciImgs[0] || '',
+          images: ciImgs
+        };
+      });
 
       const phoneHashes = [];
       const h1 = await hashPhoneForTracking(phone);
@@ -1266,6 +1271,7 @@ function openCheckoutModal() {
             qty: ci.qty,
             description: ci.description,
             image: ci.image || '',
+            images: getImagesList(ci),
             bookingId: bookingRef.id,
             bookingCode: code,
             bookingType: MODE,
@@ -1337,6 +1343,7 @@ function openCheckoutModal() {
         priestInfo: MODE === 'external' ? [leaderName, leaderPhone].filter(Boolean).join(' - ') : '',
         notes: modal.querySelector('#co-notes').value.trim(),
         hasIdImage: MODE === 'external',
+        idImagesCount: MODE === 'external' ? finalIdImgs.length : 0,
         idAiSummary: idAiResult || null,
         items: itemsPayload,
         customItems: customPayload,
@@ -1374,7 +1381,8 @@ function openCheckoutModal() {
         batch.set(doc(db, 'bookingIds', bookingRef.id), {
           bookingId: bookingRef.id,
           code,
-          idImage: idCardDataUrl,
+          idImage: finalIdImgs[0] || '',
+          idImages: finalIdImgs,
           aiVerification: idAiResult || { checked: false },
           createdAt: serverTimestamp()
         });
@@ -1721,3 +1729,68 @@ function renderStatusBox(icon, title, desc) {
 }
 
 initPortal();
+
+
+// ===================== نافذة عرض تفاصيل وصور العنصر في بوابة الحجز =====================
+function openPortalItemModal(item) {
+  const imgs = getImagesList(item);
+  const cat = PORTAL.categories.find((c) => c.id === item.categoryId);
+  const avail = calcAvailableQty(item, PORTAL.pickupDate, PORTAL.returnDate, PORTAL.slots);
+  let idx = 0;
+
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4';
+
+  function render() {
+    const inCart = Number(PORTAL.cart[item.id] || 0);
+    modal.innerHTML = `
+      <div class="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl">
+        <div class="relative bg-[#EBF3FF]">
+          ${imgs.length ? `
+            <img id="pim-active" src="${imgs[idx]}" class="w-full max-h-72 object-contain bg-slate-900/5 cursor-pointer" />
+            ${imgs.length > 1 ? `
+              <button type="button" id="pim-prev" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[#0B2A5B]/75 text-white font-black text-lg flex items-center justify-center shadow">›</button>
+              <button type="button" id="pim-next" class="absolute left-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[#0B2A5B]/75 text-white font-black text-lg flex items-center justify-center shadow">‹</button>
+              <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-black/70 text-white text-[11px] font-black">${idx + 1} / ${imgs.length}</span>
+            ` : ''}
+          ` : `<div class="h-44 flex items-center justify-center text-slate-400"><i data-lucide="image" class="w-12 h-12 opacity-40"></i></div>`}
+          <button type="button" class="pim-close absolute top-3 left-3 w-9 h-9 rounded-full bg-[#0B2A5B]/80 text-white font-bold flex items-center justify-center">✕</button>
+        </div>
+        ${imgs.length > 1 ? `
+          <div class="flex gap-1.5 overflow-x-auto p-2 bg-white border-b border-slate-100">
+            ${imgs.map((src, i) => `
+              <button type="button" data-pim-t="${i}" class="w-12 h-12 rounded-xl overflow-hidden shrink-0 border-2 ${i === idx ? 'border-[#0B2A5B] ring-2 ring-[#C5D7F5]' : 'border-slate-200 opacity-70'}">
+                <img src="${src}" class="w-full h-full object-cover" />
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+        <div class="p-5 space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <span class="text-[11px] font-extrabold text-[#2563EB]">${escapeHtml(item.code || '')} ${cat ? `• ${escapeHtml(cat.name)}` : ''}</span>
+              <h3 class="text-lg font-black text-[#0B2A5B]">${escapeHtml(item.name)}</h3>
+            </div>
+            <span class="px-2.5 py-1 rounded-xl text-xs font-black ${avail > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">متاح ${avail}</span>
+          </div>
+          ${item.description ? `<p class="text-xs sm:text-sm text-slate-600 leading-relaxed">${escapeHtml(item.description)}</p>` : ''}
+          ${avail > 0 ? `
+            <button type="button" id="pim-add" class="w-full py-2.5 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-black shadow">
+              ${inCart > 0 ? `+ إضافة قطعة أخرى (في الطلب: ${inCart})` : '+ إضافة لطلب الحجز'}
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    `;
+    if (window.lucide) window.lucide.createIcons();
+    modal.querySelector('#pim-active')?.addEventListener('click', () => openGalleryLightbox(imgs, item.name, idx));
+    modal.querySelector('#pim-prev')?.addEventListener('click', () => { idx = (idx - 1 + imgs.length) % imgs.length; render(); });
+    modal.querySelector('#pim-next')?.addEventListener('click', () => { idx = (idx + 1) % imgs.length; render(); });
+    modal.querySelectorAll('[data-pim-t]').forEach((b) => { b.onclick = () => { idx = Number(b.dataset.pimT); render(); }; });
+    modal.querySelector('#pim-add')?.addEventListener('click', () => { changeCartQty(item.id, 1); render(); });
+  }
+
+  modal.addEventListener('click', (e) => { if (e.target === modal || e.target.closest('.pim-close')) modal.remove(); });
+  document.body.appendChild(modal);
+  render();
+}

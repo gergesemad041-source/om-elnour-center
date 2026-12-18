@@ -15,6 +15,8 @@ import {
   escapeHtml,
   normalizeArabic,
   formatDateTimeAr,
+  getImagesList,
+  openGalleryLightbox,
   requireOnline,
   showToast,
   openArabicPrintReport
@@ -212,11 +214,14 @@ function renderActiveMaintenanceTab(body) {
             return `
               <div class="bg-white rounded-3xl p-4 sm:p-5 border border-amber-200/90 shadow-xs flex flex-col gap-3">
                 <div class="flex items-start gap-3">
-                  <div class="w-16 h-16 rounded-2xl bg-[#EBF3FF] overflow-hidden shrink-0 flex items-center justify-center border border-[#C5D7F5]">
-                    ${it.image
-                      ? `<img src="${it.image}" alt="${escapeHtml(it.name)}" class="w-full h-full object-cover" />`
-                      : `<i data-lucide="wrench" class="w-6 h-6 text-amber-600"></i>`}
-                  </div>
+                  ${(() => {
+                    const imgs = getImagesList(it);
+                    return `<div data-mt-gallery="${it.id}" class="relative w-16 h-16 rounded-2xl bg-[#EBF3FF] overflow-hidden shrink-0 flex items-center justify-center border border-[#C5D7F5] ${imgs.length ? 'cursor-pointer' : ''}">
+                      ${imgs.length
+                        ? `<img src="${imgs[0]}" alt="${escapeHtml(it.name)}" class="w-full h-full object-cover" />` + (imgs.length > 1 ? `<span class="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/70 text-white text-[9px] font-black">${imgs.length}</span>` : '')
+                        : `<i data-lucide="wrench" class="w-6 h-6 text-amber-600"></i>`}
+                    </div>`;
+                  })()}
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center justify-between gap-2">
                       <span class="px-2 py-0.5 rounded-lg bg-[#0B2A5B] text-white text-[10px] font-black">${escapeHtml(it.code || '—')}</span>
@@ -268,6 +273,14 @@ function renderActiveMaintenanceTab(body) {
     renderActiveMaintenanceTab(body);
     if (window.lucide) window.lucide.createIcons();
   };
+
+  body.querySelectorAll('[data-mt-gallery]').forEach((el) => {
+    el.onclick = () => {
+      const it = MAINT_STATE.items.find((x) => x.id === el.dataset.mtGallery);
+      const imgs = getImagesList(it);
+      if (imgs.length) openGalleryLightbox(imgs, it.name);
+    };
+  });
 
   body.querySelectorAll('[data-mt-resolve]').forEach((b) => {
     b.onclick = () => {

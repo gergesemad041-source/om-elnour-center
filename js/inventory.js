@@ -17,8 +17,9 @@ import {
   normalizeCode,
   findDuplicateCodeItem,
   generateNextUniqueCode,
-  compressImageFile,
-  formatBytes,
+  getImagesList,
+  mountMultiImageUploader,
+  openGalleryLightbox,
   requireOnline,
   showToast
 } from "./state.js";
@@ -311,7 +312,7 @@ function renderItemsGrid(container) {
     const avail = Math.max(0, Number(it.quantity || 0) - Number(it.maintenanceQty || 0));
     if (INV_STATE.filterMode === 'available' && avail <= 0) return false;
     if (INV_STATE.filterMode === 'maintenance' && Number(it.maintenanceQty || 0) <= 0) return false;
-    if (INV_STATE.filterMode === 'no_image' && it.image) return false;
+    if (INV_STATE.filterMode === 'no_image' && getImagesList(it).length > 0) return false;
     if (INV_STATE.filterMode === 'no_tags' && it.tags && it.tags.length > 0) return false;
 
     if (qNorm) {
@@ -363,13 +364,17 @@ function renderItemsGrid(container) {
       <div class="bg-white rounded-3xl border border-slate-200/90 shadow-xs hover:shadow-md transition overflow-hidden flex flex-col">
         <!-- صورة العنصر -->
         <div data-view-item="${it.id}" class="relative h-44 bg-gradient-to-br from-[#EBF3FF] to-slate-100 cursor-pointer overflow-hidden group">
-          ${it.image
-            ? `<img src="${it.image}" alt="${escapeHtml(it.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />`
-            : `<div class="w-full h-full flex flex-col items-center justify-center text-slate-400">
+          ${(() => {
+            const imgs = getImagesList(it);
+            if (!imgs.length) {
+              return `<div class="w-full h-full flex flex-col items-center justify-center text-slate-400">
                  <i data-lucide="image" class="w-9 h-9 opacity-50 mb-1"></i>
                  <span class="text-[11px] font-bold">بدون صورة</span>
-               </div>`
-          }
+               </div>`;
+            }
+            return `<img src="${imgs[0]}" alt="${escapeHtml(it.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" />` +
+              (imgs.length > 1 ? `<span class="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] font-black bg-black/70 text-white shadow flex items-center gap-1"><i data-lucide="images" class="w-3 h-3"></i>${imgs.length}</span>` : '');
+          })()}
           <span class="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#0B2A5B]/90 text-white shadow">
             ${escapeHtml(it.code || '—')}
           </span>
@@ -529,7 +534,7 @@ function openItemModal(existingItem) {
   modal.className = 'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
 
   const autoCode = existingItem?.code || generateNextUniqueCode(INV_STATE.items, 'IT');
-  let currentImage = existingItem?.image || '';
+  let currentImages = getImagesList(existingItem);
   const canAiTag = hasPerm('inventory', 'aiTag') && APP_STATE.systemConfig.aiEnabled !== false;
 
   modal.innerHTML = `
@@ -540,33 +545,8 @@ function openItemModal(existingItem) {
       </div>
 
       <form id="item-form" class="p-5 overflow-y-auto space-y-4 flex-1">
-        <!-- رفع وضغط الصورة -->
-        <div class="flex flex-col sm:flex-row items-center gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-          <div id="it-img-preview" class="w-28 h-28 rounded-2xl bg-[#EBF3FF] border border-[#C5D7F5] overflow-hidden flex items-center justify-center shrink-0">
-            ${currentImage
-              ? `<img src="${currentImage}" class="w-full h-full object-cover" />`
-              : `<i data-lucide="camera" class="w-8 h-8 text-[#0B2A5B]/40"></i>`}
-          </div>
-          <div class="flex-1 text-center sm:text-right space-y-2">
-            <p class="text-xs font-extrabold text-[#0B2A5B]">صورة العنصر (تُضغط تلقائياً بأعلى جودة وأقل مساحة)</p>
-            <div class="flex flex-wrap justify-center sm:justify-start gap-2">
-              <label class="px-3.5 py-2 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 shadow-xs">
-                <i data-lucide="camera" class="w-3.5 h-3.5"></i>
-                تصوير بالكاميرا
-                <input id="it-cam-input" type="file" accept="image/*" capture="environment" class="hidden" />
-              </label>
-              <label class="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 shadow-xs">
-                <i data-lucide="image" class="w-3.5 h-3.5"></i>
-                اختيار من المعرض
-                <input id="it-img-input" type="file" accept="image/*" class="hidden" />
-              </label>
-              <button type="button" id="it-img-clear" class="${currentImage ? '' : 'hidden'} px-3 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold">
-                إزالة الصورة
-              </button>
-            </div>
-            <p id="it-img-stats" class="text-[11px] text-emerald-700 font-bold"></p>
-          </div>
-        </div>
+        <!-- رفع وتصوير عدة صور (اتجاهات متعددة أو صفحات مجلد) -->
+        <div id="it-multi-img-mount"></div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div class="sm:col-span-2">
@@ -710,40 +690,16 @@ function openItemModal(existingItem) {
   codeInp.addEventListener('input', checkCodeUnique);
   checkCodeUnique();
 
-  // ضغط الصورة فور التصوير أو الاختيار من المعرض
-  const camInput = modal.querySelector('#it-cam-input');
-  const imgInput = modal.querySelector('#it-img-input');
-  const imgPreview = modal.querySelector('#it-img-preview');
-  const imgClear = modal.querySelector('#it-img-clear');
-  const imgStats = modal.querySelector('#it-img-stats');
-
-  const onSelectImage = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    imgStats.textContent = 'جاري ضغط الصورة تلقائياً...';
-    try {
-      const res = await compressImageFile(file);
-      currentImage = res.dataUrl;
-      imgPreview.innerHTML = `<img src="${currentImage}" class="w-full h-full object-cover" />`;
-      imgClear.classList.remove('hidden');
-      imgStats.textContent = `تم الضغط بنجاح: ${formatBytes(res.originalBytes)} ← ${formatBytes(res.finalBytes)}`;
-    } catch (err) {
-      imgStats.textContent = '';
-      showToast(err.message || 'تعذر ضغط الصورة.', 'error');
-    }
-  };
-  camInput.addEventListener('change', onSelectImage);
-  imgInput.addEventListener('change', onSelectImage);
-
-  imgClear.onclick = () => {
-    currentImage = '';
-    camInput.value = '';
-    imgInput.value = '';
-    imgPreview.innerHTML = `<i data-lucide="camera" class="w-8 h-8 text-[#0B2A5B]/40"></i>`;
-    imgClear.classList.add('hidden');
-    imgStats.textContent = '';
-    if (window.lucide) window.lucide.createIcons();
-  };
+  const uploader = mountMultiImageUploader(modal.querySelector('#it-multi-img-mount'), {
+    initialImages: currentImages,
+    maxImages: 12,
+    maxTotalChars: 780000,
+    maxDim: 560,
+    quality: 0.70,
+    targetMaxChars: 68000,
+    title: 'صور العنصر (يمكنك تصوير أكثر من اتجاه أو كل صفحات المجلد)',
+    onChange: (imgs) => { currentImages = imgs; }
+  });
 
   // زر التصنيف الذكي لعنصر واحد
   modal.querySelector('#it-btn-ai-tags')?.addEventListener('click', async () => {
@@ -812,7 +768,8 @@ function openItemModal(existingItem) {
       visibleInExternal: modal.querySelector('#it-vis-ext').checked,
       description: modal.querySelector('#it-desc').value.trim(),
       tags,
-      image: currentImage,
+      image: uploader.getImages()[0] || '',
+      images: uploader.getImages(),
       customFields: customValues,
       updatedAt: serverTimestamp()
     };
@@ -918,12 +875,7 @@ function openItemDetailsModal(item) {
   modal.className = 'fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4';
   modal.innerHTML = `
     <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl">
-      <div class="relative bg-[#EBF3FF]">
-        ${item.image
-          ? `<img src="${item.image}" class="w-full max-h-72 object-contain bg-slate-900/5" />`
-          : `<div class="h-44 flex items-center justify-center text-slate-400"><i data-lucide="image" class="w-12 h-12 opacity-40"></i></div>`}
-        <button class="det-close absolute top-3 left-3 w-9 h-9 rounded-full bg-[#0B2A5B]/80 text-white font-bold flex items-center justify-center">✕</button>
-      </div>
+      <div id="det-gallery-box" class="relative bg-[#EBF3FF]"></div>
       <div class="p-5 space-y-3.5">
         <div class="flex items-start justify-between gap-2">
           <div>
@@ -972,7 +924,45 @@ function openItemDetailsModal(item) {
       </div>
     </div>
   `;
+  const detImgs = getImagesList(item);
+  let detIdx = 0;
+  const renderDetGallery = () => {
+    const box = modal.querySelector('#det-gallery-box');
+    if (!detImgs.length) {
+      box.innerHTML = `
+        <div class="h-44 flex items-center justify-center text-slate-400"><i data-lucide="image" class="w-12 h-12 opacity-40"></i></div>
+        <button class="det-close absolute top-3 left-3 w-9 h-9 rounded-full bg-[#0B2A5B]/80 text-white font-bold flex items-center justify-center">✕</button>
+      `;
+      if (window.lucide) window.lucide.createIcons();
+      return;
+    }
+    box.innerHTML = `
+      <div class="relative">
+        <img id="det-active-img" src="${detImgs[detIdx]}" class="w-full max-h-72 object-contain bg-slate-900/5 cursor-pointer" title="اضغط للتكبير" />
+        <button class="det-close absolute top-3 left-3 w-9 h-9 rounded-full bg-[#0B2A5B]/80 text-white font-bold flex items-center justify-center">✕</button>
+        ${detImgs.length > 1 ? `
+          <button type="button" id="det-prev" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[#0B2A5B]/75 text-white font-black text-lg flex items-center justify-center shadow">›</button>
+          <button type="button" id="det-next" class="absolute left-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[#0B2A5B]/75 text-white font-black text-lg flex items-center justify-center shadow">‹</button>
+          <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-black/70 text-white text-[11px] font-black">${detIdx + 1} / ${detImgs.length}</span>
+        ` : ''}
+      </div>
+      ${detImgs.length > 1 ? `
+        <div class="flex gap-1.5 overflow-x-auto p-2 bg-white border-b border-slate-100">
+          ${detImgs.map((src, i) => `
+            <button type="button" data-det-thumb="${i}" class="w-12 h-12 rounded-xl overflow-hidden shrink-0 border-2 transition ${i === detIdx ? 'border-[#0B2A5B] ring-2 ring-[#C5D7F5]' : 'border-slate-200 opacity-70 hover:opacity-100'}">
+              <img src="${src}" class="w-full h-full object-cover" />
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+    `;
+    box.querySelector('#det-active-img')?.addEventListener('click', () => openGalleryLightbox(detImgs, item.name, detIdx));
+    box.querySelector('#det-prev')?.addEventListener('click', () => { detIdx = (detIdx - 1 + detImgs.length) % detImgs.length; renderDetGallery(); });
+    box.querySelector('#det-next')?.addEventListener('click', () => { detIdx = (detIdx + 1) % detImgs.length; renderDetGallery(); });
+    box.querySelectorAll('[data-det-thumb]').forEach((b) => { b.onclick = () => { detIdx = Number(b.dataset.detThumb); renderDetGallery(); }; });
+  };
   document.body.appendChild(modal);
+  renderDetGallery();
   if (window.lucide) window.lucide.createIcons();
   modal.addEventListener('click', (e) => {
     if (e.target === modal || e.target.closest('.det-close')) modal.remove();
@@ -1180,7 +1170,7 @@ function openPrepAssistantModal() {
         return `
           <div data-open-det="${it.id}" class="flex items-center gap-3 p-3 rounded-2xl border border-slate-200 hover:border-indigo-400 bg-slate-50/70 cursor-pointer transition">
             <div class="w-14 h-14 rounded-xl bg-[#EBF3FF] overflow-hidden shrink-0 flex items-center justify-center">
-              ${it.image ? `<img src="${it.image}" class="w-full h-full object-cover" />` : `<i data-lucide="box" class="w-6 h-6 text-[#0B2A5B]/40"></i>`}
+              ${(() => { const im = getImagesList(it)[0]; return im ? `<img src="${im}" class="w-full h-full object-cover" />` : `<i data-lucide="box" class="w-6 h-6 text-[#0B2A5B]/40"></i>`; })()}
             </div>
             <div class="flex-1 min-w-0">
               <div class="flex items-center justify-between gap-2">

@@ -15,6 +15,9 @@ import {
   normalizeArabic,
   normalizeDigits,
   hashPhoneForTracking,
+  getImagesList,
+  getIdImagesList,
+  openGalleryLightbox,
   requireOnline,
   showToast
 } from "./state.js";
@@ -491,7 +494,8 @@ async function handleApproveBooking(b) {
           name: ci.name,
           qty: ci.qty || 1,
           description: ci.description || '',
-          image: ci.image || '',
+          image: getImagesList(ci)[0] || '',
+          images: getImagesList(ci),
           bookingId: b.id,
           bookingCode: b.code || '',
           bookingType: b.type || 'internal',
@@ -828,18 +832,25 @@ function openBookingDetailsModal(b) {
           <div class="border border-indigo-200 rounded-2xl overflow-hidden">
             <div class="bg-indigo-100 px-4 py-2 font-black text-indigo-900 text-xs">🛠️ وسائل جديدة مطلوب تجهيزها (${b.customItems.length})</div>
             <div class="divide-y divide-indigo-100 bg-indigo-50/40">
-              ${b.customItems.map((ci) => `
-                <div class="p-3.5 flex items-start gap-3 text-xs">
-                  ${ci.image ? `<img src="${ci.image}" class="w-16 h-16 rounded-xl object-cover border border-indigo-200 shrink-0" />` : ''}
-                  <div class="flex-1 min-w-0">
+              ${b.customItems.map((ci, ciIdx) => {
+                const ciImgs = getImagesList(ci);
+                return `
+                  <div class="p-3.5 space-y-2 text-xs">
                     <div class="flex items-center justify-between gap-2">
                       <strong class="text-[#0B2A5B]">${escapeHtml(ci.name)}</strong>
                       <span class="font-black text-indigo-700">× ${ci.qty || 1}</span>
                     </div>
-                    <p class="text-slate-600 mt-1 leading-relaxed">${escapeHtml(ci.description || '')}</p>
+                    <p class="text-slate-600 leading-relaxed">${escapeHtml(ci.description || '')}</p>
+                    ${ciImgs.length ? `
+                      <div class="flex flex-wrap gap-2 pt-1">
+                        ${ciImgs.map((src, ii) => `
+                          <img src="${src}" data-bd-ci-img="${ciIdx}:${ii}" class="w-16 h-16 rounded-xl object-cover border border-indigo-200 cursor-pointer hover:opacity-90" title="اضغط للتكبير" />
+                        `).join('')}
+                      </div>
+                    ` : ''}
                   </div>
-                </div>
-              `).join('')}
+                `;
+              }).join('')}
             </div>
           </div>
         ` : ''}
@@ -890,6 +901,14 @@ function openBookingDetailsModal(b) {
   document.body.appendChild(modal);
   if (window.lucide) window.lucide.createIcons();
 
+  modal.querySelectorAll('[data-bd-ci-img]').forEach((img) => {
+    img.onclick = () => {
+      const [ciIdx, ii] = img.dataset.bdCiImg.split(':').map(Number);
+      const ci = (b.customItems || [])[ciIdx];
+      const ciImgs = getImagesList(ci);
+      if (ciImgs.length) openGalleryLightbox(ciImgs, ci.name, ii);
+    };
+  });
   modal.addEventListener('click', (e) => { if (e.target === modal || e.target.closest('.bd-close')) modal.remove(); });
 
   const loadIdBtn = modal.querySelector('#bd-load-id');
@@ -900,8 +919,17 @@ function openBookingDetailsModal(b) {
       try {
         const snap = await getDoc(doc(db, 'bookingIds', b.id));
         const box = modal.querySelector('#bd-id-container');
-        if (snap.exists() && snap.data().idImage) {
-          box.innerHTML = `<img src="${snap.data().idImage}" alt="البطاقة الشخصية" class="w-full rounded-2xl border border-teal-200 shadow-sm mt-2" />`;
+        const idImgs = snap.exists() ? getIdImagesList(snap.data()) : [];
+        if (idImgs.length) {
+          box.innerHTML = `
+            <p class="text-[11px] font-bold text-teal-800 mt-1">تم إرفاق ${idImgs.length} صورة (اضغط على أي صورة للتكبير والتنقل):</p>
+            <div class="grid grid-cols-1 ${idImgs.length > 1 ? 'sm:grid-cols-2' : ''} gap-2 mt-2">
+              ${idImgs.map((src, i) => `<img src="${src}" data-bd-id-idx="${i}" alt="صورة البطاقة ${i + 1}" class="w-full rounded-2xl border border-teal-200 shadow-sm cursor-pointer hover:opacity-95" />`).join('')}
+            </div>
+          `;
+          box.querySelectorAll('[data-bd-id-idx]').forEach((img) => {
+            img.onclick = () => openGalleryLightbox(idImgs, `بطاقة حجز ${b.code}`, Number(img.dataset.bdIdIdx));
+          });
           loadIdBtn.remove();
         } else {
           box.innerHTML = `<p class="text-xs text-red-600 font-bold">لم يتم العثور على صورة البطاقة.</p>`;

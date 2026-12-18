@@ -18,8 +18,9 @@ import {
   normalizeCode,
   findDuplicateCodeItem,
   generateNextUniqueCode,
-  compressImageFile,
-  formatBytes,
+  getImagesList,
+  mountMultiImageUploader,
+  openGalleryLightbox,
   formatDateTimeAr,
   requireOnline,
   showToast,
@@ -291,7 +292,15 @@ function renderPrTab(container) {
   body.querySelectorAll('[data-pr-photo]').forEach((el) => {
     el.onclick = () => {
       const order = PROD_STATE.orders.find((x) => x.id === el.dataset.prPhoto);
-      if (order?.image) openPhotoLightbox(order.image, order.name);
+      const imgs = getImagesList(order);
+      if (imgs.length) openGalleryLightbox(imgs, order.name);
+    };
+  });
+
+  body.querySelectorAll('[data-pr-manage-photos]').forEach((btn) => {
+    btn.onclick = () => {
+      const order = PROD_STATE.orders.find((x) => x.id === btn.dataset.prManagePhotos);
+      if (order) openProductionPhotosModal(order);
     };
   });
 
@@ -322,14 +331,18 @@ function renderOrderCard(o, { canUpdate, canFinalize, isActiveTab }) {
     <div class="bg-white rounded-3xl p-4 sm:p-5 border ${isActiveTab ? 'border-indigo-200/90' : 'border-slate-200'} shadow-xs space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div class="flex items-start gap-3 min-w-0">
-          ${o.image ? `
-            <img src="${o.image}" data-pr-photo="${o.id}" alt="${escapeHtml(o.name)}"
-              class="w-16 h-16 rounded-2xl object-cover border border-indigo-200 cursor-pointer shrink-0 hover:opacity-90" title="اضغط لتكبير الصورة التصورية" />
-          ` : `
-            <div class="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 border border-indigo-100">
-              <i data-lucide="hammer" class="w-6 h-6"></i>
-            </div>
-          `}
+          ${(() => {
+            const imgs = getImagesList(o);
+            if (!imgs.length) {
+              return `<div class="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 border border-indigo-100">
+                <i data-lucide="hammer" class="w-6 h-6"></i>
+              </div>`;
+            }
+            return `<div data-pr-photo="${o.id}" class="relative w-16 h-16 rounded-2xl overflow-hidden border border-indigo-200 cursor-pointer shrink-0 hover:opacity-90" title="اضغط لعرض كل الصور">
+              <img src="${imgs[0]}" alt="${escapeHtml(o.name)}" class="w-full h-full object-cover" />
+              ${imgs.length > 1 ? `<span class="absolute bottom-0.5 right-0.5 px-1.5 rounded-full bg-black/75 text-white text-[9px] font-black">${imgs.length}</span>` : ''}
+            </div>`;
+          })()}
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
               <h3 class="font-black text-[#0B2A5B] text-base">${escapeHtml(o.name)}</h3>
@@ -395,6 +408,10 @@ function renderOrderCard(o, { canUpdate, canFinalize, isActiveTab }) {
             سجل الحركات (${histCount})
           </button>
           ${canUpdate ? `
+            <button data-pr-manage-photos="${o.id}" class="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-extrabold flex items-center gap-1">
+              <i data-lucide="images" class="w-3.5 h-3.5"></i>
+              صور الوسيلة (${getImagesList(o).length})
+            </button>
             <button data-pr-money="${o.id}" class="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold flex items-center gap-1">
               <i data-lucide="coins" class="w-3.5 h-3.5"></i>
               تعديل الفلوس والملاحظات
@@ -552,7 +569,7 @@ function openMoneyAndNotesModal(order) {
 // ===================== القرار النهائي 1: تم إضافته إلى المحتوى (بخيارين واضحين + منع تكرار الأكواد + كاميرا) =====================
 function openAddToInventoryModal(order) {
   const autoCode = generateNextUniqueCode(PROD_STATE.items, 'IT');
-  let finalImage = order.image || '';
+  let finalImages = getImagesList(order);
   const defaultReturn = order.returnDate || addDaysISO(getTodayISO(), 7);
 
   const modal = document.createElement('div');
@@ -592,28 +609,8 @@ function openAddToInventoryModal(order) {
           </div>
         </div>
 
-        <!-- صورة الوسيلة النهائية (كاميرا + معرض) -->
-        <div class="flex flex-col sm:flex-row items-center gap-4 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
-          <div id="pi-img-preview" class="w-24 h-24 rounded-2xl bg-[#EBF3FF] border border-[#C5D7F5] overflow-hidden flex items-center justify-center shrink-0">
-            ${finalImage ? `<img src="${finalImage}" class="w-full h-full object-cover" />` : `<i data-lucide="camera" class="w-7 h-7 text-[#0B2A5B]/40"></i>`}
-          </div>
-          <div class="flex-1 text-center sm:text-right space-y-2">
-            <p class="text-xs font-extrabold text-[#0B2A5B]">صورة الوسيلة النهائية (يمكنك تصويرها الآن بالكاميرا)</p>
-            <div class="flex flex-wrap justify-center sm:justify-start gap-2">
-              <label class="px-3.5 py-2 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5">
-                <i data-lucide="camera" class="w-3.5 h-3.5"></i>
-                تصوير بالكاميرا
-                <input id="pi-cam-input" type="file" accept="image/*" capture="environment" class="hidden" />
-              </label>
-              <label class="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5">
-                <i data-lucide="image" class="w-3.5 h-3.5"></i>
-                اختيار من المعرض
-                <input id="pi-gal-input" type="file" accept="image/*" class="hidden" />
-              </label>
-            </div>
-            <p id="pi-img-stats" class="text-[11px] text-emerald-700 font-bold"></p>
-          </div>
-        </div>
+        <!-- صور الوسيلة النهائية (متعددة - كاميرا + معرض) -->
+        <div id="pi-multi-img-mount"></div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div class="sm:col-span-2">
@@ -705,23 +702,16 @@ function openAddToInventoryModal(order) {
   codeInp.oninput = validateCode;
   validateCode();
 
-  const handleImg = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const stats = modal.querySelector('#pi-img-stats');
-    stats.textContent = 'جاري ضغط الصورة...';
-    try {
-      const res = await compressImageFile(file);
-      finalImage = res.dataUrl;
-      modal.querySelector('#pi-img-preview').innerHTML = `<img src="${finalImage}" class="w-full h-full object-cover" />`;
-      stats.textContent = `تم تجهيز الصورة (${formatBytes(res.finalBytes)})`;
-    } catch (err) {
-      stats.textContent = '';
-      showToast(err.message || 'تعذر قراءة الصورة.', 'error');
-    }
-  };
-  modal.querySelector('#pi-cam-input').onchange = handleImg;
-  modal.querySelector('#pi-gal-input').onchange = handleImg;
+  const piUploader = mountMultiImageUploader(modal.querySelector('#pi-multi-img-mount'), {
+    initialImages: finalImages,
+    maxImages: 12,
+    maxTotalChars: 780000,
+    maxDim: 560,
+    quality: 0.70,
+    targetMaxChars: 68000,
+    title: 'صور الوسيلة النهائية (يمكنك تصوير أكثر من اتجاه أو صفحات مجلد)',
+    onChange: (imgs) => { finalImages = imgs; }
+  });
 
   modal.querySelector('#pi-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -759,7 +749,8 @@ function openAddToInventoryModal(order) {
         visibleInExternal: true,
         description,
         tags: [],
-        image: finalImage,
+        image: piUploader.getImages()[0] || '',
+        images: piUploader.getImages(),
         customFields: {},
         createdFromProductionId: order.id,
         createdAt: serverTimestamp(),
@@ -838,7 +829,8 @@ function openAddToInventoryModal(order) {
         inventoryItemId: invRef.id,
         inventoryCode: code,
         linkedHandoverBookingId,
-        image: finalImage,
+        image: piUploader.getImages()[0] || '',
+        images: piUploader.getImages(),
         materialsCost,
         familyPrice,
         paidAmount,
@@ -972,7 +964,7 @@ function openDeliverPermanentlyModal(order) {
 
 // ===================== إضافة عمل / وسيلة جديدة يدوياً =====================
 function openManualProductionModal() {
-  let conceptImg = '';
+  let conceptImages = [];
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
   modal.innerHTML = `
@@ -1025,24 +1017,7 @@ function openManualProductionModal() {
           </div>
         </div>
 
-        <div class="bg-slate-50 p-3 rounded-2xl border border-slate-200 flex items-center gap-3">
-          <div id="mp-img-prev" class="w-16 h-16 rounded-xl bg-[#EBF3FF] border border-[#C5D7F5] overflow-hidden flex items-center justify-center shrink-0">
-            <i data-lucide="image" class="w-6 h-6 text-[#0B2A5B]/40"></i>
-          </div>
-          <div class="flex-1 space-y-1.5">
-            <p class="text-[11px] font-extrabold text-[#0B2A5B]">صورة تصورية (اختياري)</p>
-            <div class="flex flex-wrap gap-1.5">
-              <label class="px-3 py-1.5 rounded-xl bg-[#0B2A5B] text-white text-[11px] font-extrabold cursor-pointer">
-                📷 تصوير بالكاميرا
-                <input id="mp-cam" type="file" accept="image/*" capture="environment" class="hidden" />
-              </label>
-              <label class="px-3 py-1.5 rounded-xl bg-[#2563EB] text-white text-[11px] font-extrabold cursor-pointer">
-                🖼️ من المعرض
-                <input id="mp-gal" type="file" accept="image/*" class="hidden" />
-              </label>
-            </div>
-          </div>
-        </div>
+        <div id="mp-multi-img-mount"></div>
       </form>
       <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
         <button type="button" class="mp-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
@@ -1054,19 +1029,16 @@ function openManualProductionModal() {
   if (window.lucide) window.lucide.createIcons();
   modal.querySelectorAll('.mp-close').forEach((x) => (x.onclick = () => modal.remove()));
 
-  const onImg = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const res = await compressImageFile(file, 520, 0.7);
-      conceptImg = res.dataUrl;
-      modal.querySelector('#mp-img-prev').innerHTML = `<img src="${conceptImg}" class="w-full h-full object-cover" />`;
-    } catch (err) {
-      showToast(err.message || 'تعذر قراءة الصورة.', 'error');
-    }
-  };
-  modal.querySelector('#mp-cam').onchange = onImg;
-  modal.querySelector('#mp-gal').onchange = onImg;
+  const mpUploader = mountMultiImageUploader(modal.querySelector('#mp-multi-img-mount'), {
+    initialImages: [],
+    maxImages: 10,
+    maxTotalChars: 740000,
+    maxDim: 540,
+    quality: 0.68,
+    targetMaxChars: 65000,
+    title: 'صور تصورية للوسيلة (اختياري — متعدد)',
+    onChange: (imgs) => { conceptImages = imgs; }
+  });
 
   modal.querySelector('#mp-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -1076,7 +1048,8 @@ function openManualProductionModal() {
         name: modal.querySelector('#mp-name').value.trim(),
         qty: Math.max(1, Number(modal.querySelector('#mp-qty').value || 1)),
         description: modal.querySelector('#mp-desc').value.trim(),
-        image: conceptImg,
+        image: mpUploader.getImages()[0] || '',
+        images: mpUploader.getImages(),
         serviceName: modal.querySelector('#mp-service').value.trim() || 'مركز أم النور',
         churchName: 'كنيستنا',
         requesterName: modal.querySelector('#mp-req').value.trim(),
@@ -1195,4 +1168,69 @@ function exportProductionPdf() {
       `${o.paidAmount || 0} ج`
     ])
   });
+}
+
+
+// ===================== إدارة وإضافة عدة صور لطلب التجهيز في أي مرحلة =====================
+function openProductionPhotosModal(order) {
+  let imgs = getImagesList(order);
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 bg-indigo-700 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-black text-base">صور الوسيلة / مراحل التجهيز</h3>
+          <p class="text-[11px] text-indigo-100">${escapeHtml(order.name)}</p>
+        </div>
+        <button type="button" class="pp-close p-1 rounded-lg hover:bg-white/15">✕</button>
+      </div>
+      <div class="p-5 overflow-y-auto flex-1">
+        <div id="pp-multi-mount"></div>
+      </div>
+      <div class="px-5 py-3.5 border-t bg-slate-50 flex justify-end gap-2">
+        <button type="button" class="pp-close px-4 py-2 rounded-xl bg-slate-200 text-slate-700 text-xs font-bold">إلغاء</button>
+        <button type="button" id="pp-save" class="px-6 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-black shadow">حفظ الصور</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  modal.querySelectorAll('.pp-close').forEach((x) => (x.onclick = () => modal.remove()));
+
+  const uploader = mountMultiImageUploader(modal.querySelector('#pp-multi-mount'), {
+    initialImages: imgs,
+    maxImages: 12,
+    maxTotalChars: 760000,
+    maxDim: 560,
+    quality: 0.70,
+    targetMaxChars: 65000,
+    title: 'صور الوسيلة (تصور، خامات، أثناء التنفيذ، معاينة، أو صفحات مجلد)',
+    onChange: (next) => { imgs = next; }
+  });
+
+  modal.querySelector('#pp-save').onclick = async () => {
+    if (!requireOnline()) return;
+    const finalImgs = uploader.getImages();
+    const nextHistory = [
+      ...(order.history || []),
+      {
+        action: 'photos_updated',
+        detail: `تم تحديث صور الوسيلة (${finalImgs.length} صورة)`,
+        by: APP_STATE.profile?.name || '',
+        at: new Date().toISOString()
+      }
+    ];
+    try {
+      await updateDoc(doc(db, 'productionOrders', order.id), {
+        image: finalImgs[0] || '',
+        images: finalImgs,
+        history: nextHistory,
+        updatedAt: serverTimestamp()
+      });
+      showToast('تم حفظ الصور بنجاح.', 'success');
+      modal.remove();
+    } catch {
+      showToast('تعذر حفظ الصور — تأكد من الاتصال وحجم الصور.', 'error');
+    }
+  };
 }

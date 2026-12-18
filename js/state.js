@@ -297,7 +297,8 @@ export function formatDateTimeAr(tsOrIso) {
 }
 
 // ضغط الصور تلقائياً على المتصفح قبل الحفظ (مجاني 100% بدون الحاجة لباقة Blaze)
-export function compressImageFile(file, maxDim = 540, quality = 0.72) {
+// يضبط الجودة والأبعاد تلقائياً لضمان بقاء المستند داخل حد Firestore (1MB) حتى عند رفع عدة صور أو صفحات مجلد
+export function compressImageFile(file, maxDim = 560, quality = 0.72, targetMaxChars = 120000) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       reject(new Error('الملف المختار ليس صورة.'));
@@ -309,38 +310,54 @@ export function compressImageFile(file, maxDim = 540, quality = 0.72) {
       const img = new Image();
       img.onerror = () => reject(new Error('الصورة غير صالحة.'));
       img.onload = () => {
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width >= height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+        const renderAt = (dim, q, forceJpeg = false) => {
+          let { width, height } = img;
+          if (width > dim || height > dim) {
+            if (width >= height) {
+              height = Math.round((height * dim) / width);
+              width = dim;
+            } else {
+              width = Math.round((width * dim) / height);
+              height = dim;
+            }
           }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        let dataUrl = canvas.toDataURL('image/webp', quality);
-        if (!dataUrl.startsWith('data:image/webp')) {
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          let out = '';
+          if (!forceJpeg) {
+            out = canvas.toDataURL('image/webp', q);
+            if (!out.startsWith('data:image/webp')) out = canvas.toDataURL('image/jpeg', q);
+          } else {
+            out = canvas.toDataURL('image/jpeg', q);
+          }
+          return { dataUrl: out, width: canvas.width, height: canvas.height };
+        };
+
+        let attempt = renderAt(maxDim, quality);
+        const fallbacks = [
+          [maxDim, Math.min(quality, 0.58), false],
+          [Math.min(maxDim, 480), 0.55, false],
+          [Math.min(maxDim, 420), 0.5, true],
+          [Math.min(maxDim, 360), 0.45, true]
+        ];
+        for (const [d, q, fj] of fallbacks) {
+          if (attempt.dataUrl.length <= targetMaxChars) break;
+          attempt = renderAt(d, q, fj);
         }
-        if (dataUrl.length > 140000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.55);
-        }
-        const finalBytes = Math.round((dataUrl.length * 3) / 4);
+
+        const finalBytes = Math.round((attempt.dataUrl.length * 3) / 4);
         resolve({
-          dataUrl,
+          dataUrl: attempt.dataUrl,
           originalBytes: file.size,
           finalBytes,
-          width,
-          height
+          width: attempt.width,
+          height: attempt.height
         });
       };
       img.src = e.target.result;
@@ -353,6 +370,308 @@ export function formatBytes(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+// استخراج قائمة كل الصور بتوافق كامل مع البيانات القديمة (image) والجديدة (images[])
+export function getImagesList(obj) {
+  if (!obj) return [];
+  const out = [];
+  if (Array.isArray(obj.images)) {
+    for (const s of obj.images) {
+      if (typeof s === 'string' && s.trim() && !out.includes(s)) out.push(s);
+    }
+  }
+  if (typeof obj.image === 'string' && obj.image.trim() && !out.includes(obj.image)) {
+    out.unshift(obj.image);
+  }
+  return out;
+}
+
+export function getIdImagesList(obj) {
+  if (!obj) return [];
+  const out = [];
+  if (Array.isArray(obj.idImages)) {
+    for (const s of obj.idImages) {
+      if (typeof s === 'string' && s.trim() && !out.includes(s)) out.push(s);
+    }
+  }
+  if (typeof obj.idImage === 'string' && obj.idImage.trim() && !out.includes(obj.idImage)) {
+    out.unshift(obj.idImage);
+  }
+  return out;
+}
+
+export function calcImagesChars(images = []) {
+  return (images || []).reduce((sum, s) => sum + (typeof s === 'string' ? s.length : 0), 0);
+}
+
+// عارض صور كامل (Lightbox) مع أسهم تنقل وصور مصغرة لمتابعة عدة اتجاهات أو صفحات مجلد
+export function openGalleryLightbox(images = [], title = '', startIdx = 0) {
+  const list = (images || []).filter(Boolean);
+  if (!list.length) return;
+  let idx = Math.max(0, Math.min(list.length - 1, Number(startIdx) || 0));
+
+  const modal = document.createElement('div');
+  modal.className = 'fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-sm flex flex-col justify-between p-3 sm:p-5';
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') { idx = (idx + 1) % list.length; render(); }
+    else if (e.key === 'ArrowRight') { idx = (idx - 1 + list.length) % list.length; render(); }
+  };
+
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    modal.remove();
+  };
+
+  function render() {
+    modal.innerHTML = `
+      <div class="flex items-center justify-between text-white gap-3 pb-2">
+        <div class="min-w-0">
+          <p class="font-black text-sm sm:text-base truncate">${escapeHtml(title || 'عرض الصور')}</p>
+          ${list.length > 1 ? `<p class="text-[11px] text-[#C5D7F5] font-bold">صورة ${idx + 1} من ${list.length}</p>` : ''}
+        </div>
+        <button type="button" class="glb-close w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white font-black text-base flex items-center justify-center shrink-0">✕</button>
+      </div>
+
+      <div class="relative flex-1 flex items-center justify-center min-h-0 my-2">
+        ${list.length > 1 ? `
+          <button type="button" id="glb-prev" class="absolute right-1 sm:right-3 z-10 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-black/50 hover:bg-black/75 text-white text-xl font-black flex items-center justify-center shadow">›</button>
+        ` : ''}
+        <img src="${list[idx]}" alt="${escapeHtml(title)}" class="max-w-full max-h-[72vh] rounded-2xl object-contain shadow-2xl bg-black/20" />
+        ${list.length > 1 ? `
+          <button type="button" id="glb-next" class="absolute left-1 sm:left-3 z-10 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-black/50 hover:bg-black/75 text-white text-xl font-black flex items-center justify-center shadow">‹</button>
+        ` : ''}
+      </div>
+
+      ${list.length > 1 ? `
+        <div class="flex items-center justify-center gap-2 overflow-x-auto py-2 px-1">
+          ${list.map((src, i) => `
+            <button type="button" data-glb-idx="${i}" class="w-14 h-14 rounded-xl overflow-hidden shrink-0 border-2 transition ${i === idx ? 'border-white ring-2 ring-[#2563EB] scale-105' : 'border-white/25 opacity-65 hover:opacity-100'}">
+              <img src="${src}" class="w-full h-full object-cover" />
+            </button>
+          `).join('')}
+        </div>
+      ` : '<div class="h-4"></div>'}
+    `;
+
+    modal.querySelector('.glb-close').onclick = close;
+    modal.querySelector('#glb-prev')?.addEventListener('click', () => { idx = (idx - 1 + list.length) % list.length; render(); });
+    modal.querySelector('#glb-next')?.addEventListener('click', () => { idx = (idx + 1) % list.length; render(); });
+    modal.querySelectorAll('[data-glb-idx]').forEach((b) => {
+      b.onclick = () => { idx = Number(b.dataset.glbIdx); render(); };
+    });
+  }
+
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(modal);
+  render();
+}
+
+// مكوّن موحد لرفع وتصوير أكثر من صورة (مع ضغط ذكي + تعيين صورة رئيسية + حذف + معاينة + حماية حجم المستند)
+export function mountMultiImageUploader(container, opts = {}) {
+  const {
+    initialImages = [],
+    maxImages = 12,
+    maxTotalChars = 780000,
+    maxDim = 560,
+    quality = 0.70,
+    targetMaxChars = 68000,
+    title = 'الصور (يمكنك رفع أكثر من صورة للاتجاهات أو صفحات مجلد)',
+    camLabel = 'تصوير بالكاميرا',
+    galLabel = 'اختيار من المعرض (متعدد)',
+    theme = 'navy',
+    getExternalUsedChars = () => 0,
+    onChange = () => {}
+  } = opts;
+
+  let images = [...(initialImages || []).filter(Boolean)];
+  let statusMsg = '';
+  let statusTone = 'text-emerald-700';
+
+  const themeBox = theme === 'amber'
+    ? 'bg-amber-50/70 border-amber-200'
+    : theme === 'indigo'
+    ? 'bg-white border-indigo-200/80'
+    : 'bg-slate-50 border-slate-200';
+
+  const uid = 'miu_' + Math.random().toString(36).slice(2, 8);
+
+  function notify() {
+    onChange([...images]);
+  }
+
+  function render() {
+    const totalChars = calcImagesChars(images);
+    const totalBytes = Math.round((totalChars * 3) / 4);
+    const extChars = Number(getExternalUsedChars() || 0);
+    const remainingChars = Math.max(0, maxTotalChars - totalChars - extChars);
+    const nearLimit = remainingChars < 100000 && images.length > 0;
+
+    container.innerHTML = `
+      <div class="rounded-2xl p-3.5 border ${themeBox} space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <p class="text-xs font-extrabold text-[#0B2A5B] leading-snug">${escapeHtml(title)}</p>
+          <span class="text-[11px] font-black shrink-0 ${nearLimit ? 'text-amber-700' : 'text-slate-500'}">
+            ${images.length} / ${maxImages} صورة ${images.length ? `• ${formatBytes(totalBytes)}` : ''}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="px-3.5 py-2 rounded-xl bg-[#0B2A5B] hover:bg-[#133B7C] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 shadow-xs ${images.length >= maxImages ? 'opacity-50 pointer-events-none' : ''}">
+            <i data-lucide="camera" class="w-4 h-4"></i>
+            <span>${escapeHtml(camLabel)}</span>
+            <input id="${uid}_cam" type="file" accept="image/*" capture="environment" class="hidden" ${images.length >= maxImages ? 'disabled' : ''} />
+          </label>
+          <label class="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 shadow-xs ${images.length >= maxImages ? 'opacity-50 pointer-events-none' : ''}">
+            <i data-lucide="images" class="w-4 h-4"></i>
+            <span>${escapeHtml(galLabel)}</span>
+            <input id="${uid}_gal" type="file" accept="image/*" multiple class="hidden" ${images.length >= maxImages ? 'disabled' : ''} />
+          </label>
+          ${images.length > 1 ? `
+            <button type="button" id="${uid}_clear" class="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 text-[11px] font-bold">
+              مسح الكل
+            </button>
+          ` : ''}
+        </div>
+
+        ${statusMsg ? `<p class="text-[11px] font-bold ${statusTone}">${escapeHtml(statusMsg)}</p>` : ''}
+
+        ${images.length ? `
+          <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+            ${images.map((src, i) => `
+              <div class="relative group rounded-xl overflow-hidden bg-white border ${i === 0 ? 'border-[#0B2A5B] ring-2 ring-[#C5D7F5]' : 'border-slate-200'} aspect-square">
+                <img src="${src}" data-miu-view="${i}" class="w-full h-full object-cover cursor-pointer" title="اضغط للتكبير" />
+                <button type="button" data-miu-del="${i}" title="حذف الصورة"
+                  class="absolute top-1 left-1 w-6 h-6 rounded-full bg-red-600/90 hover:bg-red-700 text-white text-[11px] font-black flex items-center justify-center shadow">✕</button>
+                ${i === 0
+                  ? `<span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-[#0B2A5B]/90 text-white text-[9px] font-extrabold">رئيسية</span>`
+                  : `<button type="button" data-miu-cover="${i}" title="تعيين كصورة رئيسية"
+                      class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-white/90 hover:bg-[#0B2A5B] hover:text-white text-[#0B2A5B] text-[9px] font-extrabold shadow">★ رئيسية</button>`
+                }
+              </div>
+            `).join('')}
+          </div>
+          <p class="text-[10px] text-slate-500 font-semibold">يمكنك الضغط على أي صورة لتكبيرها، أو الضغط على "★ رئيسية" لاختيار صورة الغلاف.</p>
+        ` : `
+          <div class="rounded-xl border border-dashed border-slate-300 bg-white/70 py-4 px-3 text-center text-[11px] text-slate-400 font-bold">
+            لم تتم إضافة صور بعد — اضغط "تصوير بالكاميرا" لالتقاط صورة تلو الأخرى، أو اختر عدة صور معاً من المعرض.
+          </div>
+        `}
+      </div>
+    `;
+
+    if (window.lucide) window.lucide.createIcons();
+
+    const handleFiles = async (fileList) => {
+      const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+      if (!files.length) return;
+
+      const slotsLeft = Math.max(0, maxImages - images.length);
+      if (slotsLeft <= 0) {
+        statusMsg = `وصلت للحد الأقصى (${maxImages} صورة).`;
+        statusTone = 'text-amber-700';
+        render();
+        return;
+      }
+
+      const toProcess = files.slice(0, slotsLeft);
+      let added = 0;
+      let skippedBudget = false;
+      let origSum = 0;
+      let finalSum = 0;
+
+      statusMsg = `جاري ضغط وتجهيز ${toProcess.length} صورة...`;
+      statusTone = 'text-[#2563EB]';
+      const camEl = container.querySelector(`#${uid}_cam`);
+      const galEl = container.querySelector(`#${uid}_gal`);
+      if (camEl) camEl.disabled = true;
+      if (galEl) galEl.disabled = true;
+
+      for (const file of toProcess) {
+        try {
+          const res = await compressImageFile(file, maxDim, quality, targetMaxChars);
+          const curUsed = calcImagesChars(images) + Number(getExternalUsedChars() || 0);
+          if (curUsed + res.dataUrl.length > maxTotalChars) {
+            skippedBudget = true;
+            break;
+          }
+          images.push(res.dataUrl);
+          origSum += res.originalBytes;
+          finalSum += res.finalBytes;
+          added++;
+        } catch (err) {
+          console.warn(err);
+        }
+      }
+
+      if (added > 0) {
+        statusMsg = `تمت إضافة ${added} صورة وضغطها بنجاح (${formatBytes(origSum)} ← ${formatBytes(finalSum)})`;
+        statusTone = 'text-emerald-700';
+        if (skippedBudget) {
+          statusMsg += ' — تم التوقف عند الحد الآمن لحجم الحفظ في قاعدة البيانات.';
+          statusTone = 'text-amber-700';
+        } else if (files.length > slotsLeft) {
+          statusMsg += ` — تم قبول أول ${slotsLeft} صور فقط (الحد الأقصى ${maxImages}).`;
+        }
+        notify();
+      } else if (skippedBudget) {
+        statusMsg = 'وصلت للحد الآمن لحجم الصور داخل هذا الطلب/العنصر — يمكنك حذف صورة أو استخدام عدد صور أقل.';
+        statusTone = 'text-red-600';
+      } else {
+        statusMsg = 'تعذر قراءة الصور المختارة.';
+        statusTone = 'text-red-600';
+      }
+      render();
+    };
+
+    container.querySelector(`#${uid}_cam`)?.addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
+    });
+    container.querySelector(`#${uid}_gal`)?.addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      e.target.value = '';
+    });
+    container.querySelector(`#${uid}_clear`)?.addEventListener('click', () => {
+      images = [];
+      statusMsg = '';
+      notify();
+      render();
+    });
+    container.querySelectorAll('[data-miu-del]').forEach((b) => {
+      b.onclick = () => {
+        images.splice(Number(b.dataset.miuDel), 1);
+        statusMsg = '';
+        notify();
+        render();
+      };
+    });
+    container.querySelectorAll('[data-miu-cover]').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.miuCover);
+        const [picked] = images.splice(i, 1);
+        images.unshift(picked);
+        statusMsg = 'تم تعيين الصورة كغلاف رئيسي.';
+        statusTone = 'text-[#0B2A5B]';
+        notify();
+        render();
+      };
+    });
+    container.querySelectorAll('[data-miu-view]').forEach((img) => {
+      img.onclick = () => openGalleryLightbox(images, title, Number(img.dataset.miuView));
+    });
+  }
+
+  render();
+
+  return {
+    getImages: () => [...images],
+    setImages: (next) => { images = [...(next || []).filter(Boolean)]; statusMsg = ''; render(); },
+    clear: () => { images = []; statusMsg = ''; render(); notify(); }
+  };
 }
 
 // طباعة / تنزيل تقرير PDF عربي منسق بلوجو مركز أم النور بدون أي تكسير للحروف العربية
