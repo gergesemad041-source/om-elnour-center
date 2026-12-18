@@ -1,4 +1,4 @@
-const CACHE_NAME = 'om-elnour-v5.2.0';
+const CACHE_NAME = 'om-elnour-v5.3.0';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/assets/logo.png'

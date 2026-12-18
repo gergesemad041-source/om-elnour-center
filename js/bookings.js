@@ -389,7 +389,7 @@ function renderBookingCards(listEl) {
           <div class="bg-slate-50 rounded-2xl p-3 border border-slate-200/70 space-y-1">
             <div class="flex items-center justify-between font-extrabold text-[#0B2A5B]">
               <span>الأصناف (${(b.items || []).length} / ${totalPieces} قطعة)</span>
-              <span>${Number(b.paidAmount || 0) > 0 ? `مدفوع: ${b.paidAmount} ج` : (Number(b.estimatedTotal || 0) > 0 ? `تقديري: ${b.estimatedTotal} ج` : 'بركة/مجاني')}</span>
+              <span>${Number(b.paidAmount || 0) > 0 ? `مدفوع: ${b.paidAmount} ج` : (Number(b.estimatedTotal || 0) > 0 ? `تقديري: ${b.estimatedTotal} ج` : (b.type === 'external' ? 'حسب البركة' : '—'))}</span>
             </div>
             <p class="text-slate-600 line-clamp-2">
               ${(b.items || []).map((x) => `${escapeHtml(x.name)} (×${x.qty})`).join(' • ')}
@@ -1867,6 +1867,14 @@ function openBookingPoliciesModal() {
           <span class="toggle-switch"><input id="bp-cust-ext" type="checkbox" ${r.allowCustomItemsExternal ? 'checked' : ''} /><span class="toggle-slider"></span></span>
         </label>
 
+        <label class="flex items-center justify-between gap-3 bg-[#EBF3FF]/60 p-3.5 rounded-2xl border border-[#C5D7F5] cursor-pointer">
+          <div>
+            <p class="text-xs font-black text-[#0B2A5B]">إظهار الأسعار في لينك كنيستنا</p>
+            <p class="text-[11px] text-slate-600">عند الفتح: يظهر السعر فقط للعناصر المسعّرة (بدون عبارة مجاني/بركة). عند القفل: تُخفى الأسعار تماماً في لينك كنيستنا.</p>
+          </div>
+          <span class="toggle-switch"><input id="bp-show-prices-in" type="checkbox" ${r.showPricesInternal !== false ? 'checked' : ''} /><span class="toggle-slider"></span></span>
+        </label>
+
         <label class="flex items-center justify-between gap-3 bg-amber-50 p-3.5 rounded-2xl border border-amber-200 cursor-pointer">
           <div>
             <p class="text-xs font-black text-amber-950">تأكيد طلبات الوسائل غير الموجودة تلقائياً</p>
@@ -1895,6 +1903,7 @@ function openBookingPoliciesModal() {
         allowCustomItemsInternal: modal.querySelector('#bp-cust-in').checked,
         allowCustomItemsExternal: modal.querySelector('#bp-cust-ext').checked,
         autoApproveCustomItems: modal.querySelector('#bp-cust-auto').checked,
+        showPricesInternal: modal.querySelector('#bp-show-prices-in').checked,
         updatedAt: serverTimestamp()
       }, { merge: true });
       showToast('تم حفظ سياسات الحجز وتطبيقها لحظياً على اللينكين!', 'success');

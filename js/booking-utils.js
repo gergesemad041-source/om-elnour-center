@@ -66,7 +66,8 @@ export const DEFAULT_BOOKING_RULES = {
   requireLeaderExternal: true,
   allowCustomItemsInternal: true,
   allowCustomItemsExternal: true,
-  autoApproveCustomItems: false
+  autoApproveCustomItems: false,
+  showPricesInternal: true
 };
 
 export const PRODUCTION_STAGES = [
@@ -136,7 +137,8 @@ export function mergeBookingRules(raw = {}) {
     requireLeaderExternal: raw.requireLeaderExternal !== undefined ? Boolean(raw.requireLeaderExternal) : true,
     allowCustomItemsInternal: raw.allowCustomItemsInternal !== undefined ? Boolean(raw.allowCustomItemsInternal) : true,
     allowCustomItemsExternal: raw.allowCustomItemsExternal !== undefined ? Boolean(raw.allowCustomItemsExternal) : true,
-    autoApproveCustomItems: Boolean(raw.autoApproveCustomItems)
+    autoApproveCustomItems: Boolean(raw.autoApproveCustomItems),
+    showPricesInternal: raw.showPricesInternal !== undefined ? Boolean(raw.showPricesInternal) : true
   };
 }
 

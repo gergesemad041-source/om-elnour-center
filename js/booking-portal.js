@@ -48,6 +48,9 @@ import {
   buildWhatsAppUrl
 } from "./booking-utils.js";
 import { askPrepAssistant, verifyNationalIdImage } from "./ai-helper.js";
+import { reportSystemNote, attachGlobalErrorReporter } from "./system-notes.js";
+
+const PORTAL_SOURCE = (window.BOOKING_PORTAL_MODE === 'external' ? 'book_external' : 'book_internal');
 
 const MODE = window.BOOKING_PORTAL_MODE === 'external' ? 'external' : 'internal';
 
@@ -125,6 +128,7 @@ function ensureValidSelectedDatesAndTimes() {
 }
 
 function initPortal() {
+  attachGlobalErrorReporter(PORTAL_SOURCE);
   document.getElementById('portal-btn-track')?.addEventListener('click', openTrackModal);
   document.getElementById('portal-btn-ai')?.addEventListener('click', openPortalPrepModal);
   document.getElementById('portal-btn-checkout')?.addEventListener('click', openCheckoutModal);
@@ -145,14 +149,15 @@ function initPortal() {
       aiBtn.classList.toggle('flex', showAi);
     }
     renderPortal();
-  }, () => { PORTAL.loaded.cfg = true; renderPortal(); });
+  }, (err) => { reportSystemNote({ source: PORTAL_SOURCE, severity: 'warning', category: 'read', title: 'تعذر قراءة إعدادات النظام في بوابة الحجز', details: err?.message || err?.code || '', fingerprint: `read_cfg_${PORTAL_SOURCE}` }); PORTAL.loaded.cfg = true; renderPortal(); });
 
   onSnapshot(doc(db, 'system', 'bookingRules'), (snap) => {
     PORTAL.rules = mergeBookingRules(snap.exists() ? snap.data() : {});
     PORTAL.loaded.rules = true;
     ensureValidSelectedDatesAndTimes();
     renderPortal();
-  }, () => {
+  }, (err) => {
+    reportSystemNote({ source: PORTAL_SOURCE, severity: 'warning', category: 'read', title: 'تعذر قراءة قواعد ومواعيد الحجز', details: err?.message || err?.code || '', fingerprint: `read_rules_${PORTAL_SOURCE}` });
     PORTAL.loaded.rules = true;
     ensureValidSelectedDatesAndTimes();
     renderPortal();
@@ -163,7 +168,7 @@ function initPortal() {
       ? (snap.data().customFields || []).filter((cf) => cf.showInBooking !== false)
       : [];
     renderCatalog();
-  }, () => {});
+  }, (err) => { reportSystemNote({ source: PORTAL_SOURCE, severity: 'warning', category: 'read', title: 'تعذر قراءة الخانات المخصصة', details: err?.message || err?.code || '', fingerprint: `read_schema_${PORTAL_SOURCE}` }); });
 
   onSnapshot(collection(db, 'categories'), (snap) => {
     PORTAL.categories = snap.docs
@@ -171,7 +176,7 @@ function initPortal() {
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
     renderCategoriesBar();
     renderCatalog();
-  }, () => {});
+  }, (err) => { reportSystemNote({ source: PORTAL_SOURCE, severity: 'warning', category: 'read', title: 'تعذر قراءة الأقسام في بوابة الحجز', details: err?.message || err?.code || '', fingerprint: `read_cats_${PORTAL_SOURCE}` }); });
 
   onSnapshot(collection(db, 'inventory'), (snap) => {
     PORTAL.items = snap.docs
@@ -180,7 +185,7 @@ function initPortal() {
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
     PORTAL.loaded.items = true;
     renderPortal();
-  }, () => { PORTAL.loaded.items = true; renderPortal(); });
+  }, (err) => { reportSystemNote({ source: PORTAL_SOURCE, severity: 'error', category: 'read', title: 'تعذر تحميل العناصر في بوابة الحجز', details: err?.message || err?.code || '', fingerprint: `read_inv_${PORTAL_SOURCE}` }); PORTAL.loaded.items = true; renderPortal(); });
 
   onSnapshot(collection(db, 'bookingSlots'), (snap) => {
     PORTAL.slots = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -188,7 +193,7 @@ function initPortal() {
     reconcileCartWithAvailability();
     renderCatalog();
     updateCartBar();
-  }, () => { PORTAL.loaded.slots = true; renderPortal(); });
+  }, (err) => { reportSystemNote({ source: PORTAL_SOURCE, severity: 'error', category: 'read', title: 'تعذر قراءة المواعيد المحجوزة في بوابة الحجز', details: err?.message || err?.code || '', fingerprint: `read_slots_${PORTAL_SOURCE}` }); PORTAL.loaded.slots = true; renderPortal(); });
 }
 
 function renderPortal() {
@@ -794,7 +799,9 @@ function renderCatalog() {
     const avail = calcAvailableQty(it, PORTAL.pickupDate, PORTAL.returnDate, PORTAL.slots);
     const inCart = Number(PORTAL.cart[it.id] || 0);
     const unitPrice = getUnitPrice(it, MODE, PORTAL.config.pricingMode, days);
-    const showPrice = MODE === 'external' ? true : it.showPriceInInternal !== false;
+    const showPrice = MODE === 'external'
+      ? true
+      : (PORTAL.rules.showPricesInternal !== false && it.showPriceInInternal !== false && unitPrice > 0);
 
     const cfChips = PORTAL.customFields
       .filter((cf) => it.customFields?.[cf.key])
@@ -831,7 +838,7 @@ function renderCatalog() {
             <div class="text-xs font-extrabold text-[#2563EB] pt-0.5">
               ${unitPrice > 0
                 ? `${unitPrice} جنيه ${MODE === 'internal' && PORTAL.config.pricingMode === 'per_day' ? `(لـ ${days} أيام)` : '(للحجز)'}`
-                : (MODE === 'external' ? 'حسب البركة' : 'مجاني / بركة')}
+                : 'حسب البركة'}
             </div>
           ` : ''}
 
@@ -916,8 +923,13 @@ function updateCartBar() {
 
   document.getElementById('portal-cart-count').textContent =
     `${parts.join(' + ')} — ${formatArabicDate(PORTAL.pickupDate)} (${formatArabicTime(PORTAL.pickupTime)})`;
-  document.getElementById('portal-cart-total').textContent =
-    totalAmount > 0 ? `الإجمالي التقديري للمخزون: ${totalAmount} جنيه` : (customCnt ? 'تُحدَّد تكلفة الوسيلة الجديدة بعد مراجعة المسؤول' : 'بدون رسوم ثابتة / حسب البركة');
+  const cartTotalEl = document.getElementById('portal-cart-total');
+  const showTotal = MODE === 'external' ? totalAmount > 0 : (PORTAL.rules.showPricesInternal !== false && totalAmount > 0);
+  const cartTotalText = showTotal
+    ? `الإجمالي التقديري للمخزون: ${totalAmount} جنيه`
+    : (customCnt ? 'تُحدَّد تكلفة الوسيلة الجديدة بعد مراجعة المسؤول' : (MODE === 'external' ? 'بدون رسوم ثابتة / حسب البركة' : ''));
+  cartTotalEl.textContent = cartTotalText;
+  cartTotalEl.classList.toggle('hidden', !cartTotalText);
 }
 
 // ===================== نافذة تسجيل بيانات الخادم وأمين الأسرة وإتمام الحجز =====================
@@ -960,7 +972,7 @@ function openCheckoutModal() {
           <div class="bg-[#EBF3FF]/60 border border-[#C5D7F5] rounded-2xl p-3.5 space-y-2">
             <div class="flex items-center justify-between">
               <span class="text-xs font-black text-[#0B2A5B]">الوسائل المختارة من المخزون (${detailed.length})</span>
-              ${totalAmount > 0 ? `<span class="text-xs font-black text-[#2563EB]">الإجمالي: ${totalAmount} جنيه</span>` : ''}
+              ${(MODE === 'external' || PORTAL.rules.showPricesInternal !== false) && totalAmount > 0 ? `<span class="text-xs font-black text-[#2563EB]">الإجمالي: ${totalAmount} جنيه</span>` : ''}
             </div>
             <div class="divide-y divide-[#C5D7F5]/60 text-xs">
               ${detailed.map((ci) => `
@@ -1144,18 +1156,18 @@ function openCheckoutModal() {
         statusEl.textContent = 'جاري التحقق من وضوح الصورة الرئيسية للبطاقة...';
         try {
           const expectedName = modal.querySelector('#co-name').value.trim();
-          idAiResult = await verifyNationalIdImage(imgs[0], expectedName);
+          idAiResult = await verifyNationalIdImage(imgs[0], expectedName, { isPublicPortal: true, source: PORTAL_SOURCE });
           if (idAiResult.checked) {
             if (idAiResult.isValidId && idAiResult.isClear) {
               statusEl.className = 'text-[11px] font-bold text-emerald-700 px-1';
               statusEl.textContent = `✓ صورة البطاقة واضحة ${idAiResult.note ? '— ' + idAiResult.note : ''}`;
             } else {
               statusEl.className = 'text-[11px] font-bold text-amber-700 px-1';
-              statusEl.textContent = `⚠ تنبيه: ${idAiResult.note || 'الصورة غير واضحة بما يكفي، يُفضل إعادة التصوير بوضوح.'}`;
+              statusEl.textContent = `⚠ ${idAiResult.note || 'الصورة غير واضحة بما يكفي، يُفضل إعادة التصوير بوضوح.'}`;
             }
           } else {
             statusEl.className = 'text-[11px] font-bold text-emerald-700 px-1';
-            statusEl.textContent = idAiResult.note || 'تم تجهيز صور البطاقة بنجاح.';
+            statusEl.textContent = 'تم تجهيز صور البطاقة بنجاح.';
           }
         } catch {
           statusEl.textContent = '';
@@ -1398,8 +1410,15 @@ function openCheckoutModal() {
       modal.remove();
       openSuccessModal(bookingDoc);
     } catch (err) {
-      console.error(err);
-      showToast('حدث خطأ أثناء إرسال الطلب، تأكد من الاتصال بالإنترنت وحاول مجدداً.', 'error');
+      reportSystemNote({
+        source: PORTAL_SOURCE,
+        severity: 'error',
+        category: 'booking',
+        title: 'فشل حفظ طلب حجز جديد في بوابة الحجز',
+        details: `${err?.code || ''} — ${err?.message || 'خطأ غير معروف'}`,
+        fingerprint: `booking_submit_err_${PORTAL_SOURCE}_${err?.code || 'unknown'}`
+      });
+      showToast('لم نتمكن من إرسال الطلب الآن — تأكد من الاتصال بالإنترنت وحاول مرة أخرى.', 'error');
       submitBtn.disabled = false;
       submitBtn.textContent = 'إرسال طلب الحجز';
     }
@@ -1593,8 +1612,16 @@ function openTrackModal() {
         return;
       }
       resEl.innerHTML = renderTrackSlotCard(snap.docs[0].data());
-    } catch {
-      resEl.innerHTML = `<div class="bg-red-50 text-red-700 p-3 rounded-xl text-xs font-bold text-center">حدث خطأ أثناء البحث.</div>`;
+    } catch (err) {
+      reportSystemNote({
+        source: PORTAL_SOURCE,
+        severity: 'error',
+        category: 'tracking',
+        title: 'تعذر البحث في متابعة الحجز ببوابة الحجز',
+        details: `${err?.code || ''} — ${err?.message || 'خطأ غير معروف'}`,
+        fingerprint: `track_err_${PORTAL_SOURCE}_${err?.code || 'unknown'}`
+      });
+      resEl.innerHTML = `<div class="bg-slate-50 text-slate-600 p-3 rounded-xl text-xs font-bold text-center border border-slate-200">يرجى إعادة المحاولة بعد لحظات.</div>`;
     }
   };
 }
@@ -1680,7 +1707,7 @@ function openPortalPrepModal() {
       availableQty: calcAvailableQty(it, PORTAL.pickupDate, PORTAL.returnDate, PORTAL.slots)
     }));
 
-    const res = await askPrepAssistant(prompt, compact);
+    const res = await askPrepAssistant(prompt, compact, { isPublicPortal: true, source: PORTAL_SOURCE });
     const byId = Object.fromEntries(PORTAL.items.map((x) => [x.id, x]));
 
     out.innerHTML = `

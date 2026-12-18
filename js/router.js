@@ -17,6 +17,7 @@ const ROUTE_META = {
   quiz: { title: 'المسابقة', parent: 'home' },
   treasury: { title: 'الصندوق', parent: 'home' },
   settings: { title: 'الإعدادات والصلاحيات', parent: 'home' },
+  notes: { title: 'الملاحظات', parent: 'home' },
   'super-admin': { title: 'لوحة أدمن النظام', parent: 'home' }
 };
 

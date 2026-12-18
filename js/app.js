@@ -11,6 +11,7 @@ import { renderTrackingView, cleanupTrackingListeners } from "./tracking.js";
 import { renderQuizView, cleanupQuizListeners } from "./quiz.js";
 import { renderMaintenanceView, cleanupMaintenanceListeners } from "./maintenance.js";
 import { renderProductionView, cleanupProductionListeners } from "./production.js";
+import { renderNotesView, cleanupNotesListeners } from "./notes.js";
 
 let deferredPrompt = null;
 let unsubPendingBadge = null;
@@ -18,6 +19,7 @@ let unsubPendingBookingsBadge = null;
 let unsubPendingGradingBadge = null;
 let unsubMaintBadge = null;
 let unsubProdBadge = null;
+let unsubNotesBadge = null;
 
 function cleanupAllViewListeners() {
   cleanupAdminListeners();
@@ -28,6 +30,7 @@ function cleanupAllViewListeners() {
   cleanupProductionListeners();
   cleanupTrackingListeners();
   cleanupQuizListeners();
+  cleanupNotesListeners();
 }
 
 function cleanupAllSessionListeners() {
@@ -37,6 +40,7 @@ function cleanupAllSessionListeners() {
   if (unsubPendingGradingBadge) { unsubPendingGradingBadge(); unsubPendingGradingBadge = null; }
   if (unsubMaintBadge) { unsubMaintBadge(); unsubMaintBadge = null; }
   if (unsubProdBadge) { unsubProdBadge(); unsubProdBadge = null; }
+  if (unsubNotesBadge) { unsubNotesBadge(); unsubNotesBadge = null; }
   window.__lastRenderedSig = null;
 }
 
@@ -224,6 +228,16 @@ function renderHomeGrid(container) {
       badge: APP_STATE.pendingUsersCount
     },
     {
+      route: 'notes',
+      show: isSuperAdmin(),
+      title: 'الملاحظات',
+      desc: 'ملاحظات وأخطاء لينكات الحجز وفحص الذكاء الاصطناعي',
+      icon: 'bell-ring',
+      accent: '#E11D48',
+      bg: '#FFE4E6',
+      badge: APP_STATE.openNotesCount
+    },
+    {
       route: 'super-admin',
       show: isSuperAdmin(),
       title: 'لوحة أدمن النظام',
@@ -297,6 +311,7 @@ registerRoutes({
   quiz: renderQuizView,
   treasury: renderComingSoon('الصندوق (الماليات)', 'سيتم إضافة تفاصيل الصندوق والحسابات المالية قريباً وربطها بالحجوزات.', 'قريباً'),
   settings: renderSettingsView,
+  notes: renderNotesView,
   'super-admin': renderSuperAdminView
 });
 
@@ -394,6 +409,20 @@ function syncUI() {
     const prq = query(collection(db, 'productionOrders'), where('finalStatus', '==', 'active'));
     unsubProdBadge = onSnapshot(prq, (snap) => {
       APP_STATE.activeProductionCount = snap.size;
+      if ((window.location.hash || '#home') === '#home') renderRoute('home');
+    }, () => {});
+  }
+
+  // عداد لحظي للملاحظات والأخطاء التقنية المفتوحة (لأدمن النظام فقط)
+  if (isSuperAdmin() && !unsubNotesBadge) {
+    const nq = query(collection(db, 'systemNotes'), where('status', '==', 'open'));
+    unsubNotesBadge = onSnapshot(nq, (snap) => {
+      const uniqueFps = new Set();
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        uniqueFps.add(data.fingerprint || d.id);
+      });
+      APP_STATE.openNotesCount = uniqueFps.size;
       if ((window.location.hash || '#home') === '#home') renderRoute('home');
     }, () => {});
   }

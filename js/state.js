@@ -21,6 +21,7 @@ export const APP_STATE = {
   pendingGradingCount: 0,
   maintenancePiecesCount: 0,
   activeProductionCount: 0,
+  openNotesCount: 0,
   isOnline: navigator.onLine
 };
 

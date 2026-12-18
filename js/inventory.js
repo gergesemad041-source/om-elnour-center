@@ -13,6 +13,7 @@ import { db } from "./firebase-config.js";
 import {
   APP_STATE,
   hasPerm,
+  isSuperAdmin,
   escapeHtml,
   normalizeArabic,
   normalizeCode,
@@ -410,7 +411,7 @@ function renderItemsGrid(container) {
           ${it.description ? `<p class="text-xs text-slate-500 line-clamp-2 leading-relaxed">${escapeHtml(it.description)}</p>` : ''}
 
           <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-            ${Number(it.price || 0) > 0 ? `<span class="px-2 py-0.5 rounded-lg bg-blue-50 text-[#0B2A5B]">كنيستنا: ${it.price} ج</span>` : `<span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-500">مجاني/بركة</span>`}
+            ${Number(it.price || 0) > 0 ? `<span class="px-2 py-0.5 rounded-lg bg-blue-50 text-[#0B2A5B]">كنيستنا: ${it.price} ج</span>` : `<span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-500">بدون رسوم</span>`}
             ${Number(it.externalPrice || 0) > 0 ? `<span class="px-2 py-0.5 rounded-lg bg-teal-50 text-teal-800">خارجي: ${it.externalPrice} ج</span>` : ''}
           </div>
 
@@ -996,7 +997,7 @@ function openItemModal(existingItem) {
       modal.querySelector('#it-tags').value = tags.join('، ');
       showToast(
         res.missingKey
-          ? 'تم استخراج كلمات محلية (أضف GEMINI_API_KEY في Vercel للتصنيف الذكي الكامل).'
+          ? (isSuperAdmin() ? 'تم استخراج كلمات محلية — التفاصيل في قسم الملاحظات.' : 'تم استخراج كلمات مفتاحية تلقائية محلية.')
           : 'تم توليد الكلمات المفتاحية بالذكاء الاصطناعي!',
         res.missingKey ? 'warning' : 'success'
       );
@@ -1173,7 +1174,7 @@ function openItemDetailsModal(item) {
         <div class="grid grid-cols-2 gap-2.5 text-xs">
           <div class="bg-slate-50 p-3 rounded-2xl border border-slate-200">
             <span class="text-slate-500 block">السعر لكنيستنا</span>
-            <strong class="text-[#0B2A5B] text-sm">${Number(item.price || 0) > 0 ? `${item.price} جنيه` : 'مجاني / بركة'}</strong>
+            <strong class="text-[#0B2A5B] text-sm">${Number(item.price || 0) > 0 ? `${item.price} جنيه` : 'بدون رسوم'}</strong>
           </div>
           <div class="bg-slate-50 p-3 rounded-2xl border border-slate-200">
             <span class="text-slate-500 block">للكنائس التانية</span>
@@ -1359,7 +1360,7 @@ async function runBatchAiTagging(container) {
     }
     showToast(
       missingKeyFlag
-        ? `تم تصنيف ${doneCount} عنصر محلياً (أضف GEMINI_API_KEY في Vercel للتصنيف الذكي الكامل).`
+        ? (isSuperAdmin() ? `تم تصنيف ${doneCount} عنصر محلياً — التفاصيل في قسم الملاحظات.` : `تم تصنيف ${doneCount} عنصر تلقائياً.`)
         : `تم التصنيف الذكي لـ ${doneCount} عنصر بنجاح!`,
       missingKeyFlag ? 'warning' : 'success'
     );

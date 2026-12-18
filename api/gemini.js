@@ -34,7 +34,7 @@ async function callGeminiAPI(apiKey, parts) {
         lastError = 'Empty response from Gemini';
         continue;
       }
-      return JSON.parse(text);
+      return { parsed: JSON.parse(text), model };
     } catch (err) {
       lastError = err.message;
     }
@@ -54,7 +54,49 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  const { action, items, prompt, imageBase64, mimeType, expectedName, testConnection } = req.body || {};
   const apiKey = process.env.GEMINI_API_KEY;
+
+  // 0) فحص حالة مفتاح الذكاء الاصطناعي (خاص بصفحة الملاحظات لدى أدمن النظام)
+  if (action === 'health_check') {
+    if (!apiKey) {
+      return res.status(200).json({
+        ok: false,
+        configured: false,
+        missingKey: true,
+        message: 'مفتاح GEMINI_API_KEY غير مضاف بعد في إعدادات Vercel.'
+      });
+    }
+    if (!testConnection) {
+      return res.status(200).json({
+        ok: true,
+        configured: true,
+        missingKey: false,
+        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+        message: 'مفتاح GEMINI_API_KEY مضاف في إعدادات Vercel.'
+      });
+    }
+    try {
+      const { model } = await callGeminiAPI(apiKey, [{ text: 'Return ONLY this exact JSON: {"pong":true}' }]);
+      return res.status(200).json({
+        ok: true,
+        configured: true,
+        tested: true,
+        missingKey: false,
+        model,
+        message: `تم الاتصال بنجاح بخدمة Gemini (${model}).`
+      });
+    } catch (err) {
+      return res.status(200).json({
+        ok: false,
+        configured: true,
+        tested: true,
+        missingKey: false,
+        error: err.message || 'تعذر الاتصال بخدمة Gemini.'
+      });
+    }
+  }
+
   if (!apiKey) {
     return res.status(200).json({
       missingKey: true,
@@ -63,8 +105,6 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    const { action, items, prompt, imageBase64, mimeType, expectedName } = req.body || {};
-
     // 1) التصنيف الذكي للعناصر
     if (action === 'tag_items') {
       if (!Array.isArray(items) || !items.length) {
@@ -92,7 +132,7 @@ ${JSON.stringify(batch)}
   ]
 }`;
 
-      const parsed = await callGeminiAPI(apiKey, [{ text: aiPrompt }]);
+      const { parsed } = await callGeminiAPI(apiKey, [{ text: aiPrompt }]);
       return res.status(200).json({ ok: true, results: parsed.results || [] });
     }
 
@@ -136,7 +176,7 @@ ${JSON.stringify(compactItems)}
   ]
 }`;
 
-      const parsed = await callGeminiAPI(apiKey, [{ text: aiPrompt }]);
+      const { parsed } = await callGeminiAPI(apiKey, [{ text: aiPrompt }]);
       const out = {
         advice: parsed.advice || '',
         recommended: Array.isArray(parsed.recommended) ? parsed.recommended : []
@@ -164,7 +204,7 @@ ${JSON.stringify(compactItems)}
   "note": "ملاحظة عربية قصيرة من جملة واحدة للمسؤول أو المستخدم"
 }`;
 
-      const parsed = await callGeminiAPI(apiKey, [
+      const { parsed } = await callGeminiAPI(apiKey, [
         { text: verifyPrompt },
         {
           inline_data: {
