@@ -642,7 +642,8 @@ function openAddToInventoryModal(order) {
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">سعر الإيجار (كنيستنا)</label>
-            <input id="pi-price" type="number" min="0" value="0" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-black" />
+            <input id="pi-price" type="number" min="0" step="any" value="0" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-black" />
+```[cite: 51]
           </div>
         </div>
 
