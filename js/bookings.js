@@ -618,7 +618,6 @@ function openPickupHandoverModal(b) {
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">المبلغ المدفوع عند الاستلام (جنيه)</label>
             <input id="pk-paid" type="number" min="0" step="any" value="${b.paidAmount || b.estimatedTotal || 0}"
-```[cite: 71]
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black text-[#0B2A5B]" />
           </div>
           <div>
@@ -704,8 +703,7 @@ function openReturnHandoverModal(b) {
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">إجمالي المبلغ المحصّل النهائي (جنيه)</label>
-           <input id="rt-paid" type="number" min="0" step="any" value="${b.paidAmount || b.estimatedTotal || 0}"
-```[cite: 71]
+            <input id="rt-paid" type="number" min="0" step="any" value="${b.paidAmount || b.estimatedTotal || 0}"
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black text-[#0B2A5B]" />
           </div>
           <div>

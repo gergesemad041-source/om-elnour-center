@@ -503,15 +503,15 @@ function openMoneyAndNotesModal(order) {
         <div class="grid grid-cols-3 gap-2.5">
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">تكلفة الخامات</label>
-            <input id="pm-mat" type="number" min="0" value="${order.materialsCost || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
+            <input id="pm-mat" type="number" min="0" step="any" value="${order.materialsCost || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">المطلوب من الأسرة</label>
-            <input id="pm-price" type="number" min="0" value="${order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
+            <input id="pm-price" type="number" min="0" step="any" value="${order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">المدفوع</label>
-            <input id="pm-paid" type="number" min="0" value="${order.paidAmount || 0}" class="w-full px-3 py-2 rounded-xl border border-emerald-300 text-sm font-black text-emerald-700" />
+            <input id="pm-paid" type="number" min="0" step="any" value="${order.paidAmount || 0}" class="w-full px-3 py-2 rounded-xl border border-emerald-300 text-sm font-black text-emerald-700" />
           </div>
         </div>
         <div>
@@ -643,22 +643,21 @@ function openAddToInventoryModal(order) {
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">سعر الإيجار (كنيستنا)</label>
             <input id="pi-price" type="number" min="0" step="any" value="0" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-black" />
-```[cite: 51]
           </div>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-emerald-50/70 p-3.5 rounded-2xl border border-emerald-200">
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">تكلفة الخامات (جنيه)</label>
-            <input id="pi-mat-cost" type="number" min="0" value="${order.materialsCost || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-black" />
+            <input id="pi-mat-cost" type="number" min="0" step="any" value="${order.materialsCost || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">المطلوب من الأسرة</label>
-            <input id="pi-fam-price" type="number" min="0" value="${order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-black" />
+            <input id="pi-fam-price" type="number" min="0" step="any" value="${order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-emerald-800 mb-1">المدفوع فعلياً</label>
-            <input id="pi-paid" type="number" min="0" value="${order.paidAmount || 0}" class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-black text-emerald-800" />
+            <input id="pi-paid" type="number" min="0" step="any" value="${order.paidAmount || 0}" class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-black text-emerald-800" />
           </div>
         </div>
 
@@ -904,15 +903,15 @@ function openDeliverPermanentlyModal(order) {
         <div class="grid grid-cols-3 gap-2.5">
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">تكلفة الخامات</label>
-            <input id="dp-mat" type="number" min="0" value="${order.materialsCost || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
+            <input id="dp-mat" type="number" min="0" step="any" value="${order.materialsCost || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">المبلغ المطلوب</label>
-            <input id="dp-price" type="number" min="0" value="${order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
+            <input id="dp-price" type="number" min="0" step="any" value="${order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-emerald-800 mb-1">المدفوع فعلياً *</label>
-            <input id="dp-paid" type="number" min="0" required value="${order.paidAmount || order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-emerald-300 text-sm font-black text-emerald-800" />
+            <input id="dp-paid" type="number" min="0" step="any" required value="${order.paidAmount || order.familyPrice || 0}" class="w-full px-3 py-2 rounded-xl border border-emerald-300 text-sm font-black text-emerald-800" />
           </div>
         </div>
 
@@ -1022,15 +1021,15 @@ function openManualProductionModal() {
         <div class="grid grid-cols-3 gap-2.5">
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">تكلفة الخامات</label>
-            <input id="mp-mat" type="number" min="0" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
+            <input id="mp-mat" type="number" min="0" step="any" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">المطلوب من الأسرة</label>
-            <input id="mp-price" type="number" min="0" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
+            <input id="mp-price" type="number" min="0" step="any" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
           </div>
           <div>
             <label class="block text-[11px] font-bold text-slate-700 mb-1">المدفوع</label>
-            <input id="mp-paid" type="number" min="0" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
+            <input id="mp-paid" type="number" min="0" step="any" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black" />
           </div>
         </div>
 

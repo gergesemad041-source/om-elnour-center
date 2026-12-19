@@ -848,7 +848,6 @@ function openItemModal(existingItem) {
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">سعر/تبرع مقترح للكنائس التانية (اختياري)</label>
             <input id="it-ext-price" type="number" min="0" step="any" value="${existingItem?.externalPrice ?? 0}"
-```[cite: 70]
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold" />
           </div>
           <div class="flex flex-col justify-center gap-1.5 pt-2 text-xs font-bold text-slate-700">

@@ -2,10 +2,10 @@
 const memoryCache = new Map();
 
 async function callGeminiAPI(apiKey, parts) {
-const models = [
-  process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-  'gemini-3.5-flash-lite'
-];
+  const models = [
+    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    'gemini-3.5-flash-lite'
+  ];
 
   let lastError = null;
   for (const model of models) {
@@ -72,7 +72,7 @@ module.exports = async function handler(req, res) {
         ok: true,
         configured: true,
         missingKey: false,
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+        model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
         message: 'مفتاح GEMINI_API_KEY مضاف في إعدادات Vercel.'
       });
     }
